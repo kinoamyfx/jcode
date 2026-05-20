@@ -1557,6 +1557,29 @@ fn test_login_smoke_model_picker_renders_unstacked_provider_rows() {
         "OpenAI OAuth and API-key routes should be separately visible, got:\n{}",
         text
     );
+    let ccs_row = text
+        .lines()
+        .find(|line| line.contains("gpt-5.4") && line.contains("ccs"))
+        .unwrap_or("");
+    assert!(
+        ccs_row.contains("responses"),
+        "Custom Responses API route should be visible in /model, got row `{}` in:\n{}",
+        ccs_row,
+        text
+    );
+    let picker = app
+        .inline_interactive_state
+        .as_ref()
+        .expect("model picker should stay open after render");
+    assert!(
+        picker.entries.iter().any(|entry| {
+            entry.name.starts_with("gpt-5.4")
+                && entry.active_option().is_some_and(|route| {
+                    route.provider == "ccs" && route.api_method == "openai-responses-api:ccs"
+                })
+        }),
+        "picker entries should include the custom Responses API route"
+    );
     let glm_row = text
         .lines()
         .find(|line| line.contains("glm-51-nvfp4"))
@@ -1615,9 +1638,13 @@ fn test_login_smoke_model_picker_renders_unstacked_provider_rows() {
         text
     );
     assert!(
-        text.contains("openai/gpt-5.5") && text.contains("OpenRouter/OpenAI"),
-        "OpenRouter endpoint routes should not look like native OpenAI API-key rows, got:\n{}",
-        text
+        picker.entries.iter().any(|entry| {
+            entry.name == "openai/gpt-5.5"
+                && entry.active_option().is_some_and(|route| {
+                    route.provider == "OpenAI" && route.api_method == "openrouter"
+                })
+        }),
+        "OpenRouter endpoint route should remain available as its own route"
     );
     assert!(
         !text.contains("(2)"),

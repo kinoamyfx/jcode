@@ -132,6 +132,10 @@ impl App {
         let auth = crate::auth::AuthStatus::check_fast();
         let mut routes = Vec::new();
 
+        for (name, profile) in &crate::config::config().providers {
+            routes.extend(crate::provider::named_provider_static_routes(name, profile));
+        }
+
         for model in self.provider.available_models_display() {
             if !model.contains('/') && crate::provider::provider_for_model(&model) == Some("openai")
             {
@@ -566,10 +570,10 @@ impl App {
         fn route_sort_key(r: &PickerOption) -> (u8, u8, u64, String) {
             let avail = if r.available { 0 } else { 1 };
             let method = match r.api_method.as_str() {
+                method if method.starts_with("openai-responses-api") => 0,
+                method if method.starts_with("openai-compatible") => 0,
                 "claude-oauth" | "openai-oauth" | "openai-api-key" => 0,
                 "api-key" => 1,
-                method if method.starts_with("openai-compatible") => 1,
-                method if method.starts_with("openai-responses-api") => 1,
                 "cursor" => 2,
                 "copilot" => 3,
                 "openrouter" => 4,

@@ -145,7 +145,7 @@ fn direct_openai_compatible_profile_routes(
     routes
 }
 
-fn named_provider_static_routes(
+pub(crate) fn named_provider_static_routes(
     name: &str,
     profile: &crate::config::NamedProviderConfig,
 ) -> Vec<ModelRoute> {
