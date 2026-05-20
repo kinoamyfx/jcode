@@ -66,6 +66,7 @@ impl Config {
 - OpenAI reasoning effort: {}
 - OpenAI transport: {}
 - OpenAI service tier: {}
+- OpenAI prompt cache retention: {}
 - OpenAI native compaction: {}
 - OpenAI native compaction threshold ratio: {:.2}
 - Cross-provider failover: {}
@@ -184,6 +185,10 @@ impl Config {
                 .openai_service_tier
                 .as_deref()
                 .unwrap_or("(default)"),
+            self.provider
+                .prompt_cache_retention
+                .as_deref()
+                .unwrap_or("(auto)"),
             self.provider.openai_native_compaction_mode.as_str(),
             self.provider.openai_native_compaction_threshold_tokens,
             self.provider.cross_provider_failover.as_str(),

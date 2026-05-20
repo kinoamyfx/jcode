@@ -150,6 +150,18 @@ impl Config {
         Ok(())
     }
 
+    /// Update the persisted OpenAI prompt cache retention preference.
+    pub fn set_prompt_cache_retention(value: Option<&str>) -> anyhow::Result<()> {
+        let mut cfg = Self::load();
+        cfg.provider.prompt_cache_retention = value.map(|s| s.to_string());
+        cfg.save()?;
+        crate::logging::info(&format!(
+            "Saved prompt_cache_retention to config: {}",
+            value.unwrap_or("(none)")
+        ));
+        Ok(())
+    }
+
     /// Update the persisted default alignment preference.
     pub fn set_display_centered(centered: bool) -> anyhow::Result<()> {
         let mut cfg = Self::load();

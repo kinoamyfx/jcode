@@ -431,6 +431,12 @@ impl Config {
                 self.provider.openai_service_tier = Some(trimmed);
             }
         }
+        if let Ok(v) = std::env::var("JCODE_OPENAI_PROMPT_CACHE_RETENTION") {
+            let trimmed = v.trim().to_string();
+            if !trimmed.is_empty() {
+                self.provider.prompt_cache_retention = Some(trimmed);
+            }
+        }
         if let Ok(v) = std::env::var("JCODE_OPENAI_NATIVE_COMPACTION_MODE") {
             let trimmed = v.trim().to_ascii_lowercase();
             if !trimmed.is_empty() {

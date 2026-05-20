@@ -775,6 +775,79 @@ pub struct OpenRouterProvider {
 }
 
 impl OpenRouterProvider {
+    fn openai_responses_reasoning_effort_from_config() -> Option<String> {
+        let value = crate::config::config()
+            .provider
+            .openai_reasoning_effort
+            .as_deref()?
+            .trim()
+            .to_ascii_lowercase();
+        if value.is_empty() {
+            return None;
+        }
+        match value.as_str() {
+            "none" | "low" | "medium" | "high" | "xhigh" => Some(value),
+            other => {
+                crate::logging::info(&format!(
+                    "Warning: Unsupported OpenAI Responses API reasoning effort '{}'; expected none|low|medium|high|xhigh. Using 'xhigh'.",
+                    other
+                ));
+                Some("xhigh".to_string())
+            }
+        }
+    }
+
+    fn openai_responses_service_tier_from_config() -> Option<String> {
+        let value = crate::config::config()
+            .provider
+            .openai_service_tier
+            .as_deref()?
+            .trim()
+            .to_ascii_lowercase();
+        if value.is_empty() {
+            return None;
+        }
+        match value.as_str() {
+            "fast" | "priority" => Some("priority".to_string()),
+            "flex" => Some("flex".to_string()),
+            "default" | "auto" | "none" | "off" => None,
+            other => {
+                crate::logging::warn(&format!(
+                    "Unsupported OpenAI Responses API service tier '{}'; expected priority|fast|flex|default|off. Ignoring override.",
+                    other
+                ));
+                None
+            }
+        }
+    }
+
+    fn openai_responses_prompt_cache_retention(model: &str) -> Option<String> {
+        let configured = std::env::var("JCODE_OPENAI_PROMPT_CACHE_RETENTION")
+            .ok()
+            .or_else(|| {
+                crate::config::config()
+                    .provider
+                    .prompt_cache_retention
+                    .clone()
+            })
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        match configured.as_deref() {
+            Some("in_memory") | Some("24h") => return configured,
+            Some(other) => {
+                crate::logging::info(&format!(
+                    "Warning: Unsupported JCODE_OPENAI_PROMPT_CACHE_RETENTION '{}'; expected 'in_memory' or '24h'",
+                    other
+                ));
+                return None;
+            }
+            None => {}
+        }
+
+        crate::provider::openai::OpenAIProvider::supports_extended_prompt_cache_retention(model)
+            .then_some("24h".to_string())
+    }
+
     fn profile_supports_reasoning_effort(profile_id: Option<&str>) -> bool {
         matches!(profile_id, Some(id) if id.eq_ignore_ascii_case("deepseek"))
     }
@@ -871,6 +944,17 @@ impl OpenRouterProvider {
         });
         if let Some(max_tokens) = self.max_tokens {
             request["max_output_tokens"] = serde_json::json!(max_tokens);
+        }
+        if let Some(effort) = Self::openai_responses_reasoning_effort_from_config()
+            && effort != "none"
+        {
+            request["reasoning"] = serde_json::json!({ "effort": effort });
+        }
+        if let Some(service_tier) = Self::openai_responses_service_tier_from_config() {
+            request["service_tier"] = serde_json::json!(service_tier);
+        }
+        if let Some(retention) = Self::openai_responses_prompt_cache_retention(&model) {
+            request["prompt_cache_retention"] = serde_json::json!(retention);
         }
 
         let (tx, rx) = mpsc::channel::<Result<StreamEvent>>(100);

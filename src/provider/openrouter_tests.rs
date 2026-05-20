@@ -728,6 +728,11 @@ fn direct_deepseek_profile_exposes_max_reasoning_effort() {
 
 #[test]
 fn named_responses_api_provider_posts_to_responses_endpoint() {
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    crate::config::Config::invalidate_cache();
+
     let (api_base, request_rx) = spawn_single_response_responses_server();
     let config = crate::config::NamedProviderConfig {
         provider_type: crate::config::NamedProviderType::OpenAiResponsesApi,
@@ -800,6 +805,81 @@ fn named_responses_api_provider_posts_to_responses_endpoint() {
             .contains("authorization: bearer sk-responses"),
         "request should include API key auth header: {request}"
     );
+    crate::config::Config::invalidate_cache();
+}
+
+#[test]
+fn named_responses_api_provider_sends_openai_responses_preferences() {
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    std::fs::write(
+        temp.path().join("config.toml"),
+        r#"
+        [provider]
+        openai_reasoning_effort = "xhigh"
+        openai_service_tier = "fast"
+        prompt_cache_retention = "24h"
+        "#,
+    )
+    .expect("write config");
+    crate::config::Config::invalidate_cache();
+
+    let (api_base, request_rx) = spawn_single_response_responses_server();
+    let config = crate::config::NamedProviderConfig {
+        provider_type: crate::config::NamedProviderType::OpenAiResponsesApi,
+        base_url: api_base,
+        auth: crate::config::NamedProviderAuth::None,
+        default_model: Some("gpt-5.5".to_string()),
+        models: vec![crate::config::NamedProviderModelConfig {
+            id: "gpt-5.5".to_string(),
+            context_window: Some(400_000),
+            input: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    let provider =
+        OpenRouterProvider::new_named_openai_compatible("ccs", &config).expect("provider");
+    let messages = vec![Message {
+        role: Role::User,
+        content: vec![ContentBlock::Text {
+            text: "hello".to_string(),
+            cache_control: None,
+        }],
+        timestamp: None,
+        tool_duration_ms: None,
+    }];
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        let mut stream = provider
+            .complete(&messages, &[], "system", None)
+            .await
+            .expect("fake responses request should start");
+        while let Some(event) = stream.next().await {
+            event.expect("stream event should parse");
+        }
+    });
+
+    let request = request_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("capture fake provider request");
+    assert!(
+        request.contains(r#""reasoning":{"effort":"xhigh"}"#),
+        "request should contain xhigh reasoning effort: {request}"
+    );
+    assert!(
+        request.contains(r#""service_tier":"priority""#),
+        "request should enable fast service tier: {request}"
+    );
+    assert!(
+        request.contains(r#""prompt_cache_retention":"24h""#),
+        "request should enable extended prompt cache retention: {request}"
+    );
+    crate::config::Config::invalidate_cache();
 }
 
 #[test]

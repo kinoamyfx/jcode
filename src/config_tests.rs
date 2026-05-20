@@ -30,6 +30,14 @@ fn test_openai_fast_mode_defaults_to_priority() {
 }
 
 #[test]
+fn test_prompt_cache_retention_defaults_to_24h() {
+    assert_eq!(
+        ProviderConfig::default().prompt_cache_retention.as_deref(),
+        Some("24h")
+    );
+}
+
+#[test]
 fn swarm_spawn_mode_defaults_to_visible() {
     assert_eq!(
         Config::default().agents.swarm_spawn_mode,
@@ -75,6 +83,10 @@ fn test_generated_default_config_uses_low_openai_reasoning_effort() {
     assert!(
         content.contains("openai_service_tier = \"priority\""),
         "generated default config should enable OpenAI fast mode"
+    );
+    assert!(
+        content.contains("prompt_cache_retention = \"24h\""),
+        "generated default config should enable extended prompt cache retention"
     );
 
     if let Some(prev) = prev_home {

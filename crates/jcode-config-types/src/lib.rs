@@ -688,6 +688,8 @@ pub struct ProviderConfig {
     pub openai_transport: Option<String>,
     /// OpenAI service tier override (priority|flex)
     pub openai_service_tier: Option<String>,
+    /// OpenAI prompt cache retention override (in_memory|24h)
+    pub prompt_cache_retention: Option<String>,
     /// OpenAI native compaction mode: "auto", "explicit", or "off".
     pub openai_native_compaction_mode: String,
     /// Token threshold at which OpenAI auto native compaction should trigger.
@@ -710,6 +712,7 @@ impl Default for ProviderConfig {
             openai_reasoning_effort: Some("low".to_string()),
             openai_transport: None,
             openai_service_tier: Some("priority".to_string()),
+            prompt_cache_retention: Some("24h".to_string()),
             openai_native_compaction_mode: "auto".to_string(),
             openai_native_compaction_threshold_tokens: 200_000,
             cross_provider_failover: CrossProviderFailoverMode::Countdown,

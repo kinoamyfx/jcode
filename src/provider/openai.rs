@@ -480,6 +480,12 @@ impl OpenAIProvider {
             .filter(|v| !v.is_empty());
         let prompt_cache_retention = std::env::var("JCODE_OPENAI_PROMPT_CACHE_RETENTION")
             .ok()
+            .or_else(|| {
+                crate::config::config()
+                    .provider
+                    .prompt_cache_retention
+                    .clone()
+            })
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty());
         let prompt_cache_retention = match prompt_cache_retention.as_deref() {
