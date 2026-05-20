@@ -372,8 +372,23 @@ jcode provider add local-vllm \
   --set-default
 ```
 
+For custom gateways that expose the OpenAI Responses API instead of Chat
+Completions, select the Responses protocol. The profile will send streaming
+requests to `{base-url}/responses` and will appear in the model picker like
+other named provider profiles:
+
+```bash
+jcode provider add my-responses-api \
+  --base-url https://llm.example.com/v1 \
+  --model gpt-5.5 \
+  --protocol responses \
+  --api-key-env MY_RESPONSES_API_KEY \
+  --set-default
+```
+
 Useful flags:
 
+- `--protocol chat|responses`: choose Chat Completions or Responses API for the provider profile.
 - `--api-key-env NAME`: reference an existing environment variable instead of storing a key.
 - `--api-key-stdin`: read and store a key without putting it in shell history.
 - `--context-window TOKENS`: persist the model context window for model selection and routing.
@@ -397,6 +412,20 @@ default_model = "my-model-id"
 [[providers.my-api.models]]
 id = "my-model-id"
 context_window = 128000
+```
+
+For Responses API endpoints, use `type = "openai-responses-api"`:
+
+```toml
+[providers.my-responses-api]
+type = "openai-responses-api"
+base_url = "https://llm.example.com/v1"
+api_key_env = "MY_RESPONSES_API_KEY"
+default_model = "gpt-5.5"
+
+[[providers.my-responses-api.models]]
+id = "gpt-5.5"
+context_window = 400000
 ```
 
 The custom OpenAI-compatible provider reads overrides from environment variables or from an env file in jcode's app config directory. On Linux this is usually `~/.config/jcode/`, so the default file is usually:

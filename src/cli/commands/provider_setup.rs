@@ -3,7 +3,7 @@ use serde::Serialize;
 use std::io::Read;
 use std::path::PathBuf;
 
-use crate::cli::args::ProviderAuthArg;
+use crate::cli::args::{ProviderAuthArg, ProviderProtocolArg};
 use crate::config::{
     Config, NamedProviderAuth, NamedProviderConfig, NamedProviderModelConfig, NamedProviderType,
 };
@@ -17,6 +17,7 @@ pub(crate) struct ProviderAddOptions {
     pub name: String,
     pub base_url: String,
     pub model: String,
+    pub protocol: ProviderProtocolArg,
     pub context_window: Option<usize>,
     pub api_key_env: Option<String>,
     pub api_key: Option<String>,
@@ -153,8 +154,20 @@ pub(crate) fn configure_provider_profile(
     }
     let api_key_stored = api_key.is_some() && env_file.is_some();
 
+    let provider_type = match options.protocol {
+        ProviderProtocolArg::Chat => NamedProviderType::OpenAiCompatible,
+        ProviderProtocolArg::Responses => NamedProviderType::OpenAiResponsesApi,
+    };
+    if matches!(provider_type, NamedProviderType::OpenAiResponsesApi)
+        && (options.provider_routing || options.model_catalog)
+    {
+        anyhow::bail!(
+            "--protocol responses cannot be combined with --provider-routing or --model-catalog"
+        );
+    }
+
     let profile = NamedProviderConfig {
-        provider_type: NamedProviderType::OpenAiCompatible,
+        provider_type,
         base_url: api_base.clone(),
         api: None,
         auth: auth.clone(),
@@ -411,7 +424,11 @@ fn append_profile_section(
     }
 
     content.push_str(&format!("[providers.{name}]\n"));
-    content.push_str("type = \"openai-compatible\"\n");
+    content.push_str(match profile.provider_type {
+        NamedProviderType::OpenAiCompatible => "type = \"openai-compatible\"\n",
+        NamedProviderType::OpenAiResponsesApi => "type = \"openai-responses-api\"\n",
+        NamedProviderType::OpenRouter => "type = \"openrouter\"\n",
+    });
     content.push_str(&format!("base_url = {}\n", toml_quote(&profile.base_url)));
     content.push_str(&format!(
         "auth = {}\n",
@@ -641,6 +658,7 @@ mod tests {
             name: "my-api".to_string(),
             base_url: "https://llm.example.com/v1".to_string(),
             model: "model-a".to_string(),
+            protocol: ProviderProtocolArg::Chat,
             context_window: Some(128_000),
             api_key_env: None,
             api_key: Some("secret-test-key".to_string()),
@@ -729,5 +747,26 @@ mod tests {
         let config = std::fs::read_to_string(temp.path().join("config.toml")).expect("config");
         assert!(config.contains("auth = \"none\""));
         assert!(config.contains("requires_api_key = false"));
+    }
+
+    #[test]
+    fn provider_add_can_write_responses_api_profile() {
+        let _lock = crate::storage::lock_test_env();
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+        let mut options = base_options();
+        options.name = "responses-api".to_string();
+        options.protocol = ProviderProtocolArg::Responses;
+        options.api_key = None;
+        options.no_api_key = true;
+        options.set_default = false;
+
+        configure_provider_profile(options).expect("configure responses provider");
+        let config = std::fs::read_to_string(temp.path().join("config.toml")).expect("config");
+        assert!(config.contains("type = \"openai-responses-api\""));
+
+        let parsed: Config = toml::from_str(&config).expect("valid config");
+        let profile = parsed.providers.get("responses-api").expect("profile");
+        assert_eq!(profile.provider_type, NamedProviderType::OpenAiResponsesApi);
     }
 }

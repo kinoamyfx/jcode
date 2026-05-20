@@ -129,7 +129,7 @@ pub(super) fn picker_route_model_spec(entry: &PickerEntry, route: &PickerOption)
         format!("bedrock:{}", bare_name)
     } else if route.provider == "Antigravity" {
         format!("antigravity:{}", bare_name)
-    } else if let Some(profile_id) = openai_compatible_profile_id_for_route(route) {
+    } else if let Some(profile_id) = custom_openai_profile_id_for_route(route) {
         format!("{}:{}", profile_id, bare_name)
     } else if route.api_method == "openrouter" && route.provider != "auto" {
         format!(
@@ -142,8 +142,14 @@ pub(super) fn picker_route_model_spec(entry: &PickerEntry, route: &PickerOption)
     }
 }
 
-pub(super) fn openai_compatible_profile_id_for_route(route: &PickerOption) -> Option<&str> {
+pub(super) fn custom_openai_profile_id_for_route(route: &PickerOption) -> Option<&str> {
     if let Some(("openai-compatible", profile_id)) = route.api_method.split_once(':') {
+        let profile_id = profile_id.trim();
+        if !profile_id.is_empty() {
+            return Some(profile_id);
+        }
+    }
+    if let Some(("openai-responses-api", profile_id)) = route.api_method.split_once(':') {
         let profile_id = profile_id.trim();
         if !profile_id.is_empty() {
             return Some(profile_id);

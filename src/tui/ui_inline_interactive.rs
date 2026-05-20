@@ -56,6 +56,7 @@ fn api_method_display(raw: &str) -> &str {
         "claude-oauth" | "openai-oauth" | "code-assist-oauth" => "oauth",
         "api-key" | "openai-api-key" => "api key",
         method if method.starts_with("openai-compatible") => "api key",
+        method if method.starts_with("openai-responses-api") => "responses",
         method => method
             .split_once(':')
             .map(|(method, _)| method)
@@ -819,11 +820,9 @@ mod tests {
         picker.entries[0].options[0].detail =
             "https://mkp-api.fptcloud.com; fallback: static provider model list".to_string();
 
-        let (notice, warning) = selected_route_notice_text(
-            &picker,
-            picker.entries[0].active_option(),
-        )
-        .expect("fallback model should show a warning notice");
+        let (notice, warning) =
+            selected_route_notice_text(&picker, picker.entries[0].active_option())
+                .expect("fallback model should show a warning notice");
 
         assert!(warning);
         assert!(notice.starts_with("⚠ "));

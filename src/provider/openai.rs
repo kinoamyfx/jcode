@@ -844,7 +844,7 @@ impl OpenAIProvider {
     }
 }
 
-mod stream;
+pub(crate) mod stream;
 
 use self::openai_stream_runtime::{
     PersistentWsResult, extract_error_with_retry, is_retryable_error, openai_access_token,

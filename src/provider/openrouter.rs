@@ -14,6 +14,7 @@ use crate::message::{
     CacheControl, ContentBlock, Message, Role, StreamEvent, TOOL_OUTPUT_MISSING_TEXT,
     ToolDefinition,
 };
+use crate::provider::openai_request::{build_responses_input, build_tools};
 use crate::provider_catalog::{
     OPENAI_COMPAT_PROFILE, is_safe_env_file_name, is_safe_env_key_name,
     load_api_key_from_env_or_config, normalize_api_base, openai_compatible_profile_by_id,
@@ -354,6 +355,28 @@ enum ProviderAuth {
     None {
         label: String,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenAiCompatibleProtocol {
+    ChatCompletions,
+    ResponsesApi,
+}
+
+impl OpenAiCompatibleProtocol {
+    fn api_method_prefix(self) -> &'static str {
+        match self {
+            Self::ChatCompletions => "openai-compatible",
+            Self::ResponsesApi => "openai-responses-api",
+        }
+    }
+
+    fn display_suffix(self) -> &'static str {
+        match self {
+            Self::ChatCompletions => "chat/completions",
+            Self::ResponsesApi => "responses",
+        }
+    }
 }
 
 impl ProviderAuth {
@@ -738,6 +761,7 @@ pub struct OpenRouterProvider {
     static_models: Vec<String>,
     static_context_limits: HashMap<String, usize>,
     send_openrouter_headers: bool,
+    protocol: OpenAiCompatibleProtocol,
     models_cache: Arc<RwLock<ModelsCache>>,
     model_catalog_refresh: Arc<Mutex<ModelCatalogRefreshState>>,
     /// Provider routing preferences
@@ -815,10 +839,59 @@ impl OpenRouterProvider {
         let api_method = self
             .profile_id
             .as_deref()
-            .map(|profile_id| format!("openai-compatible:{}", profile_id))
-            .unwrap_or_else(|| "openai-compatible".to_string());
+            .map(|profile_id| format!("{}:{}", self.protocol.api_method_prefix(), profile_id))
+            .unwrap_or_else(|| self.protocol.api_method_prefix().to_string());
+        let detail = if self.protocol == OpenAiCompatibleProtocol::ChatCompletions {
+            self.api_base.clone()
+        } else {
+            format!("{} · {}", self.api_base, self.protocol.display_suffix())
+        };
 
-        Some((provider_label, api_method, self.api_base.clone()))
+        Some((provider_label, api_method, detail))
+    }
+
+    async fn complete_responses_api(
+        &self,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+        system: &str,
+    ) -> Result<EventStream> {
+        let model = self.model.read().await.clone();
+        let input = build_responses_input(messages);
+        let api_tools = build_tools(tools);
+        let mut request = serde_json::json!({
+            "model": model,
+            "instructions": system,
+            "input": input,
+            "tools": api_tools,
+            "tool_choice": "auto",
+            "parallel_tool_calls": false,
+            "stream": true,
+            "store": false,
+        });
+        if let Some(max_tokens) = self.max_tokens {
+            request["max_output_tokens"] = serde_json::json!(max_tokens);
+        }
+
+        let (tx, rx) = mpsc::channel::<Result<StreamEvent>>(100);
+        let client = self.client.clone();
+        let api_base = self.api_base.clone();
+        let auth = self.auth.clone();
+        let model_for_stream = model.clone();
+
+        tokio::spawn(async move {
+            openrouter_responses_stream::run_stream_with_retries(
+                client,
+                api_base,
+                auth,
+                request,
+                tx.clone(),
+                model_for_stream,
+            )
+            .await;
+        });
+
+        Ok(Box::pin(ReceiverStream::new(rx)))
     }
 
     pub fn new_named_openai_compatible(
@@ -910,6 +983,15 @@ impl OpenRouterProvider {
             static_models,
             static_context_limits,
             send_openrouter_headers: false,
+            protocol: match profile.provider_type {
+                crate::config::NamedProviderType::OpenAiResponsesApi => {
+                    OpenAiCompatibleProtocol::ResponsesApi
+                }
+                crate::config::NamedProviderType::OpenAiCompatible
+                | crate::config::NamedProviderType::OpenRouter => {
+                    OpenAiCompatibleProtocol::ChatCompletions
+                }
+            },
             models_cache: Arc::new(RwLock::new(ModelsCache::default())),
             model_catalog_refresh: Arc::new(Mutex::new(ModelCatalogRefreshState::default())),
             provider_routing: Arc::new(RwLock::new(ProviderRouting::default())),
@@ -1023,6 +1105,7 @@ impl OpenRouterProvider {
             static_models,
             static_context_limits,
             send_openrouter_headers,
+            protocol: OpenAiCompatibleProtocol::ChatCompletions,
             models_cache: Arc::new(RwLock::new(ModelsCache::default())),
             model_catalog_refresh: Arc::new(Mutex::new(ModelCatalogRefreshState::default())),
             provider_routing: Arc::new(RwLock::new(provider_routing)),
@@ -1056,6 +1139,10 @@ impl OpenRouterProvider {
     }
 
     pub(crate) fn should_merge_static_models_with_live_catalog(&self) -> bool {
+        if self.protocol == OpenAiCompatibleProtocol::ResponsesApi {
+            return true;
+        }
+
         // Built-in OpenAI-compatible provider profiles use `static_models` as a
         // startup/pre-catalog fallback so `/model` is useful immediately after
         // login. Once a live `/models` catalog has been fetched, the live catalog
@@ -1244,6 +1331,7 @@ impl OpenRouterProvider {
                 static_models: Vec::new(),
                 static_context_limits: HashMap::new(),
                 send_openrouter_headers: true,
+                protocol: OpenAiCompatibleProtocol::ChatCompletions,
                 models_cache: Arc::new(RwLock::new(ModelsCache::default())),
                 model_catalog_refresh: Arc::new(Mutex::new(ModelCatalogRefreshState::default())),
                 provider_routing: Arc::new(RwLock::new(ProviderRouting::default())),
@@ -1997,6 +2085,8 @@ impl OpenRouterProvider {
 
 #[path = "openrouter_provider_impl.rs"]
 mod openrouter_provider_impl;
+#[path = "openrouter_responses_stream.rs"]
+mod openrouter_responses_stream;
 #[path = "openrouter_sse_stream.rs"]
 mod openrouter_sse_stream;
 

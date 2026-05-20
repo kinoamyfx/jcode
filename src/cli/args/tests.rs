@@ -378,6 +378,7 @@ fn provider_add_subcommand_parses_agent_friendly_flags() {
             name,
             base_url,
             model,
+            protocol,
             context_window,
             api_key_stdin,
             auth,
@@ -388,11 +389,36 @@ fn provider_add_subcommand_parses_agent_friendly_flags() {
             assert_eq!(name, "my-api");
             assert_eq!(base_url, "https://llm.example.com/v1");
             assert_eq!(model, "model-a");
+            assert_eq!(protocol, crate::cli::args::ProviderProtocolArg::Chat);
             assert_eq!(context_window, Some(128000));
             assert!(api_key_stdin);
             assert_eq!(auth, Some(ProviderAuthArg::Bearer));
             assert!(set_default);
             assert!(json);
+        }
+        other => panic!("unexpected command: {:?}", other),
+    }
+}
+
+#[test]
+fn provider_add_subcommand_parses_responses_protocol() {
+    let args = Args::try_parse_from([
+        "jcode",
+        "provider",
+        "add",
+        "my-responses-api",
+        "--base-url",
+        "https://llm.example.com/v1",
+        "--model",
+        "gpt-5.5",
+        "--protocol",
+        "responses",
+    ])
+    .unwrap();
+
+    match args.command {
+        Some(Command::Provider(ProviderCommand::Add { protocol, .. })) => {
+            assert_eq!(protocol, crate::cli::args::ProviderProtocolArg::Responses);
         }
         other => panic!("unexpected command: {:?}", other),
     }

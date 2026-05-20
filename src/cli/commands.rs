@@ -1273,6 +1273,7 @@ fn cli_api_method_display(raw: &str) -> &str {
         "claude-oauth" | "openai-oauth" | "code-assist-oauth" => "oauth",
         "api-key" | "openai-api-key" => "api key",
         method if method.starts_with("openai-compatible") => "api key",
+        method if method.starts_with("openai-responses-api") => "responses",
         method => method
             .split_once(':')
             .map(|(method, _)| method)

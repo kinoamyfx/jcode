@@ -145,6 +145,66 @@ fn direct_openai_compatible_profile_routes(
     routes
 }
 
+fn named_provider_static_routes(
+    name: &str,
+    profile: &crate::config::NamedProviderConfig,
+) -> Vec<ModelRoute> {
+    if !matches!(
+        profile.provider_type,
+        crate::config::NamedProviderType::OpenAiCompatible
+            | crate::config::NamedProviderType::OpenAiResponsesApi
+    ) {
+        return Vec::new();
+    }
+
+    let mut models = profile
+        .models
+        .iter()
+        .map(|model| model.id.trim().to_string())
+        .filter(|model| !model.is_empty())
+        .collect::<Vec<_>>();
+    if let Some(default_model) = profile
+        .default_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        && !models.iter().any(|model| model == default_model)
+    {
+        models.insert(0, default_model.to_string());
+    }
+
+    let api_method = match profile.provider_type {
+        crate::config::NamedProviderType::OpenAiCompatible => {
+            format!("openai-compatible:{}", name)
+        }
+        crate::config::NamedProviderType::OpenAiResponsesApi => {
+            format!("openai-responses-api:{}", name)
+        }
+        crate::config::NamedProviderType::OpenRouter => return Vec::new(),
+    };
+    let provider = name.to_string();
+    let detail = match profile.provider_type {
+        crate::config::NamedProviderType::OpenAiResponsesApi => {
+            format!("{} · responses", profile.base_url)
+        }
+        _ => profile.base_url.clone(),
+    };
+
+    let mut seen = std::collections::HashSet::new();
+    models
+        .into_iter()
+        .filter(|model| is_listable_model_name(model) && seen.insert(model.clone()))
+        .map(|model| ModelRoute {
+            model,
+            provider: provider.clone(),
+            api_method: api_method.clone(),
+            available: true,
+            detail: detail.clone(),
+            cheapness: None,
+        })
+        .collect()
+}
+
 pub fn set_model_with_auth_refresh(provider: &dyn Provider, model: &str) -> Result<()> {
     match provider.set_model(model) {
         Ok(()) => Ok(()),
@@ -419,6 +479,19 @@ impl MultiProvider {
         Some((profile, rest))
     }
 
+    fn named_provider_model_prefix(model: &str) -> Option<(String, String)> {
+        let (prefix, rest) = model.split_once(':')?;
+        let rest = rest.trim();
+        if rest.is_empty() {
+            return None;
+        }
+
+        let cfg = crate::config::config();
+        cfg.providers
+            .contains_key(prefix)
+            .then(|| (prefix.to_string(), rest.to_string()))
+    }
+
     fn ensure_provider_lock_allows_model_target(
         &self,
         target: ActiveProvider,
@@ -572,6 +645,32 @@ impl MultiProvider {
 
         crate::provider_catalog::force_apply_openai_compatible_profile_env(Some(profile));
         let provider = Arc::new(openrouter::OpenRouterProvider::new()?);
+        provider.set_model(model)?;
+        *self
+            .openrouter
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(provider);
+        self.set_active_provider(ActiveProvider::OpenRouter);
+        Ok(())
+    }
+
+    fn set_model_on_named_provider_profile(&self, profile_name: &str, model: &str) -> Result<()> {
+        let model = model.trim();
+        if model.is_empty() {
+            anyhow::bail!("Model cannot be empty");
+        }
+
+        let cfg = crate::config::config();
+        let profile = cfg
+            .providers
+            .get(profile_name)
+            .ok_or_else(|| anyhow::anyhow!("Unknown provider profile '{}'", profile_name))?;
+
+        crate::provider_catalog::apply_named_provider_profile_env_from_config(profile_name, cfg)?;
+        let provider = Arc::new(openrouter::OpenRouterProvider::new_named_openai_compatible(
+            profile_name,
+            profile,
+        )?);
         provider.set_model(model)?;
         *self
             .openrouter
@@ -961,6 +1060,13 @@ impl Provider for MultiProvider {
             return self.set_model_on_openai_compatible_profile(profile, target_model);
         }
 
+        if let Some((profile_name, target_model)) =
+            Self::named_provider_model_prefix(requested_model)
+        {
+            self.ensure_provider_lock_allows_openai_compatible_profile(requested_model)?;
+            return self.set_model_on_named_provider_profile(&profile_name, &target_model);
+        }
+
         // Provider-prefixed model names are explicit routing directives. They
         // must never silently fall through to another provider when the target
         // is unavailable or when --provider locks a different backend.
@@ -1199,6 +1305,16 @@ impl Provider for MultiProvider {
             .openrouter_provider()
             .and_then(|openrouter| openrouter.direct_openai_compatible_route_parts())
             .map(|(_, api_method, _)| api_method);
+        let cfg = crate::config::config();
+        for (name, profile) in &cfg.providers {
+            if active_direct_openai_compatible_api_method
+                .as_deref()
+                .is_some_and(|api_method| api_method.ends_with(&format!(":{}", name)))
+            {
+                continue;
+            }
+            routes.extend(named_provider_static_routes(name, profile));
+        }
         let mut added_direct_openai_compatible_routes = false;
         for profile in crate::provider_catalog::openai_compatible_profiles()
             .iter()

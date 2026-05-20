@@ -569,6 +569,7 @@ impl App {
                 "claude-oauth" | "openai-oauth" | "openai-api-key" => 0,
                 "api-key" => 1,
                 method if method.starts_with("openai-compatible") => 1,
+                method if method.starts_with("openai-responses-api") => 1,
                 "cursor" => 2,
                 "copilot" => 3,
                 "openrouter" => 4,

@@ -585,6 +585,7 @@ fn make_provider() -> OpenRouterProvider {
         static_models: Vec::new(),
         static_context_limits: HashMap::new(),
         send_openrouter_headers: true,
+        protocol: OpenAiCompatibleProtocol::ChatCompletions,
         models_cache: Arc::new(RwLock::new(ModelsCache::default())),
         model_catalog_refresh: Arc::new(Mutex::new(ModelCatalogRefreshState::default())),
         endpoint_refresh: Arc::new(Mutex::new(EndpointRefreshTracker::default())),
@@ -611,6 +612,7 @@ fn make_custom_compatible_provider() -> OpenRouterProvider {
         static_models: Vec::new(),
         static_context_limits: HashMap::new(),
         send_openrouter_headers: false,
+        protocol: OpenAiCompatibleProtocol::ChatCompletions,
         models_cache: Arc::new(RwLock::new(ModelsCache::default())),
         model_catalog_refresh: Arc::new(Mutex::new(ModelCatalogRefreshState::default())),
         endpoint_refresh: Arc::new(Mutex::new(EndpointRefreshTracker::default())),
@@ -677,6 +679,35 @@ fn spawn_single_response_chat_server() -> (String, mpsc::Receiver<String>) {
     (format!("http://{addr}/v1"), request_rx)
 }
 
+fn spawn_single_response_responses_server() -> (String, mpsc::Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake provider server");
+    let addr = listener.local_addr().expect("fake provider addr");
+    let (request_tx, request_rx) = mpsc::channel();
+
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept fake provider request");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("set read timeout");
+        let mut request = vec![0u8; 16384];
+        let n = stream.read(&mut request).unwrap_or(0);
+        let request = String::from_utf8_lossy(&request[..n]).into_owned();
+        let _ = request_tx.send(request);
+
+        let body = "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\ndata: [DONE]\n\n";
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream
+            .write_all(response.as_bytes())
+            .expect("write fake provider response");
+    });
+
+    (format!("http://{addr}/v1"), request_rx)
+}
+
 #[test]
 fn direct_deepseek_profile_exposes_max_reasoning_effort() {
     let provider = OpenRouterProvider {
@@ -693,6 +724,82 @@ fn direct_deepseek_profile_exposes_max_reasoning_effort() {
         .set_reasoning_effort("max")
         .expect("DeepSeek direct profile should accept max effort");
     assert_eq!(provider.reasoning_effort().as_deref(), Some("max"));
+}
+
+#[test]
+fn named_responses_api_provider_posts_to_responses_endpoint() {
+    let (api_base, request_rx) = spawn_single_response_responses_server();
+    let config = crate::config::NamedProviderConfig {
+        provider_type: crate::config::NamedProviderType::OpenAiResponsesApi,
+        base_url: api_base,
+        auth: crate::config::NamedProviderAuth::Bearer,
+        api_key: Some("sk-responses".to_string()),
+        default_model: Some("gpt-5.5".to_string()),
+        models: vec![crate::config::NamedProviderModelConfig {
+            id: "gpt-5.5".to_string(),
+            context_window: Some(400_000),
+            input: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    let provider = OpenRouterProvider::new_named_openai_compatible("responses-gateway", &config)
+        .expect("provider");
+
+    let routes = provider.model_routes();
+    assert!(routes.iter().any(|route| {
+        route.model == "gpt-5.5"
+            && route.provider == "responses-gateway"
+            && route.api_method == "openai-responses-api:responses-gateway"
+            && route.available
+    }));
+    assert_eq!(provider.context_window(), 400_000);
+    assert!(provider.supports_image_input());
+
+    let messages = vec![Message {
+        role: Role::User,
+        content: vec![ContentBlock::Text {
+            text: "hello".to_string(),
+            cache_control: None,
+        }],
+        timestamp: None,
+        tool_duration_ms: None,
+    }];
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        let mut stream = provider
+            .complete(&messages, &[], "system", None)
+            .await
+            .expect("fake responses request should start");
+        while let Some(event) = stream.next().await {
+            event.expect("stream event should parse");
+        }
+    });
+
+    let request = request_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("capture fake provider request");
+    assert!(
+        request.starts_with("POST /v1/responses "),
+        "unexpected responses request: {request}"
+    );
+    assert!(
+        request.contains(r#""model":"gpt-5.5""#),
+        "request should contain model: {request}"
+    );
+    assert!(
+        request.contains(r#""instructions":"system""#),
+        "request should contain instructions: {request}"
+    );
+    assert!(
+        request
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-responses"),
+        "request should include API key auth header: {request}"
+    );
 }
 
 #[test]

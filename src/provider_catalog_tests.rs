@@ -497,6 +497,7 @@ fn named_provider_profile_maps_to_openai_compatible_runtime_env() {
         "JCODE_OPENROUTER_STATIC_MODELS",
         "JCODE_OPENROUTER_AUTH_HEADER",
         "JCODE_OPENROUTER_AUTH_HEADER_NAME",
+        "JCODE_OPENAI_COMPAT_PROTOCOL",
         "JCODE_NAMED_PROVIDER_PROFILE",
         "MY_GATEWAY_API_KEY",
     ]);
@@ -572,6 +573,57 @@ fn named_provider_profile_maps_to_openai_compatible_runtime_env() {
             .ok()
             .as_deref(),
         Some("my-gateway")
+    );
+    assert_eq!(
+        std::env::var("JCODE_OPENAI_COMPAT_PROTOCOL")
+            .ok()
+            .as_deref(),
+        Some("chat")
+    );
+}
+
+#[test]
+fn named_provider_profile_maps_responses_api_protocol() {
+    let _lock = crate::storage::lock_test_env();
+    let _guard = EnvGuard::save(&[
+        "JCODE_OPENROUTER_API_BASE",
+        "JCODE_OPENROUTER_MODEL",
+        "JCODE_OPENROUTER_STATIC_MODELS",
+        "JCODE_OPENAI_COMPAT_PROTOCOL",
+        "JCODE_NAMED_PROVIDER_PROFILE",
+    ]);
+
+    let cfg: crate::config::Config = toml::from_str(
+        r#"
+        [providers.responses-gateway]
+        type = "openai-responses-api"
+        base_url = "https://responses.example.com/v1/"
+        auth = "none"
+        default_model = "gpt-5.5"
+
+        [[providers.responses-gateway.models]]
+        id = "gpt-5.5"
+        "#,
+    )
+    .expect("config should parse");
+
+    apply_named_provider_profile_env_from_config("responses-gateway", &cfg).expect("apply profile");
+
+    assert_eq!(
+        std::env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
+        Some("https://responses.example.com/v1")
+    );
+    assert_eq!(
+        std::env::var("JCODE_OPENAI_COMPAT_PROTOCOL")
+            .ok()
+            .as_deref(),
+        Some("responses")
+    );
+    assert_eq!(
+        std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+            .ok()
+            .as_deref(),
+        Some("responses-gateway")
     );
 }
 

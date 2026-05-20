@@ -573,6 +573,14 @@ pub fn apply_named_provider_profile_env_from_config(
             "0"
         },
     );
+    crate::env::set_var(
+        "JCODE_OPENAI_COMPAT_PROTOCOL",
+        match profile.provider_type {
+            crate::config::NamedProviderType::OpenAiResponsesApi => "responses",
+            crate::config::NamedProviderType::OpenAiCompatible
+            | crate::config::NamedProviderType::OpenRouter => "chat",
+        },
+    );
 
     if let Some(model) = profile
         .default_model

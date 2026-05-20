@@ -26,6 +26,14 @@ pub(crate) enum ProviderAuthArg {
     None,
 }
 
+#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
+pub(crate) enum ProviderProtocolArg {
+    /// Use the OpenAI-compatible Chat Completions API (`/chat/completions`)
+    Chat,
+    /// Use the OpenAI Responses API (`/responses`)
+    Responses,
+}
+
 #[derive(Parser, Debug)]
 #[command(name = "jcode")]
 #[command(version = env!("JCODE_VERSION"))]
@@ -456,18 +464,22 @@ pub(crate) enum ProviderCommand {
         json: bool,
     },
 
-    /// Add a named OpenAI-compatible API provider profile
+    /// Add a named custom provider profile
     Add {
         /// Profile name used with --provider-profile and config defaults, e.g. my-gateway
         name: String,
 
-        /// OpenAI-compatible API base URL, e.g. https://llm.example.com/v1
+        /// Provider API base URL, e.g. https://llm.example.com/v1
         #[arg(long, alias = "api-base")]
         base_url: String,
 
         /// Default model id for this provider profile
         #[arg(short, long)]
         model: String,
+
+        /// Provider protocol to use
+        #[arg(long, value_enum, default_value = "chat")]
+        protocol: ProviderProtocolArg,
 
         /// Optional model context window in tokens
         #[arg(long)]

@@ -650,7 +650,7 @@ fn handle_openai_image_generation_item(
     })
 }
 
-pub(super) struct OpenAIResponsesStream {
+pub(crate) struct OpenAIResponsesStream {
     inner: Pin<Box<dyn Stream<Item = Result<Bytes, reqwest::Error>> + Send>>,
     buffer: String,
     pending: VecDeque<StreamEvent>,
@@ -660,7 +660,7 @@ pub(super) struct OpenAIResponsesStream {
 }
 
 impl OpenAIResponsesStream {
-    pub(super) fn new(
+    pub(crate) fn new(
         stream: impl Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static,
     ) -> Self {
         Self {

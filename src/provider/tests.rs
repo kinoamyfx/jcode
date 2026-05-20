@@ -281,6 +281,57 @@ fn configured_openai_compatible_profile_routes_use_live_cache_when_not_active_pr
     });
 }
 
+#[test]
+fn named_responses_api_profile_is_listed_and_selectable() {
+    with_clean_provider_test_env(|| {
+        let config_path = crate::config::Config::path().expect("config path");
+        std::fs::create_dir_all(config_path.parent().expect("config parent"))
+            .expect("create config parent");
+        std::fs::write(
+            &config_path,
+            r#"
+            [providers.responses-gateway]
+            type = "openai-responses-api"
+            base_url = "http://localhost:8765/v1"
+            auth = "none"
+            default_model = "gpt-5.5"
+
+            [[providers.responses-gateway.models]]
+            id = "gpt-5.5"
+            context_window = 400000
+            "#,
+        )
+        .expect("write config");
+        crate::config::Config::invalidate_cache();
+
+        let provider = MultiProvider::new();
+        let routes = provider.model_routes();
+        assert!(
+            routes.iter().any(|route| {
+                route.model == "gpt-5.5"
+                    && route.provider == "responses-gateway"
+                    && route.api_method == "openai-responses-api:responses-gateway"
+                    && route.available
+            }),
+            "registered Responses API provider should be visible in model picker routes: {routes:?}"
+        );
+
+        provider
+            .set_model("responses-gateway:gpt-5.5")
+            .expect("registered Responses API provider should be selectable");
+
+        assert_eq!(provider.active_provider(), ActiveProvider::OpenRouter);
+        assert_eq!(provider.model(), "gpt-5.5");
+        let active_route = provider
+            .openrouter_provider()
+            .and_then(|openrouter| openrouter.direct_openai_compatible_route_parts())
+            .expect("active custom provider route");
+        assert_eq!(active_route.1, "openai-responses-api:responses-gateway");
+
+        crate::config::Config::invalidate_cache();
+    });
+}
+
 fn test_multi_provider_with_cursor() -> MultiProvider {
     MultiProvider {
         claude: RwLock::new(None),

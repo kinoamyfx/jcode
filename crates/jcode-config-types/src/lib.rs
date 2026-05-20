@@ -266,6 +266,13 @@ pub enum NamedProviderType {
     #[serde(alias = "openai-compatible", alias = "openai_compatible")]
     #[default]
     OpenAiCompatible,
+    #[serde(
+        alias = "openai-responses-api",
+        alias = "openai_responses_api",
+        alias = "responses-api",
+        alias = "responses_api"
+    )]
+    OpenAiResponsesApi,
     OpenRouter,
 }
 

@@ -110,6 +110,12 @@ impl MultiProvider {
                 return Some(profile_id);
             }
         }
+        if let Some(("openai-responses-api", profile_id)) = api_method.split_once(':') {
+            let profile_id = profile_id.trim();
+            if !profile_id.is_empty() {
+                return Some(profile_id);
+            }
+        }
 
         if api_method == "openai-compatible" {
             return crate::provider_catalog::openai_compatible_profile_id_for_display_name(
@@ -159,7 +165,12 @@ impl MultiProvider {
             "bedrock" => Some("bedrock".to_string()),
             "cli" if provider_display == "Antigravity" => Some("antigravity".to_string()),
             "openrouter" => Some("openrouter".to_string()),
-            method if method.starts_with("openai-compatible") => profile_id.map(ToOwned::to_owned),
+            method
+                if method.starts_with("openai-compatible")
+                    || method.starts_with("openai-responses-api") =>
+            {
+                profile_id.map(ToOwned::to_owned)
+            }
             _ => profile_id.map(ToOwned::to_owned),
         };
 

@@ -11,6 +11,10 @@ impl Provider for OpenRouterProvider {
         system: &str,
         _resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
+        if self.protocol == OpenAiCompatibleProtocol::ResponsesApi {
+            return self.complete_responses_api(messages, tools, system).await;
+        }
+
         let model = self.model.read().await.clone();
         let reasoning_effort = self.reasoning_effort();
         let thinking_override = Self::thinking_override();
@@ -670,7 +674,7 @@ impl Provider for OpenRouterProvider {
     }
 
     fn supports_image_input(&self) -> bool {
-        false
+        self.protocol == OpenAiCompatibleProtocol::ResponsesApi
     }
 
     fn set_model(&self, model: &str) -> Result<()> {
@@ -1009,6 +1013,7 @@ impl Provider for OpenRouterProvider {
             static_models: self.static_models.clone(),
             static_context_limits: self.static_context_limits.clone(),
             send_openrouter_headers: self.send_openrouter_headers,
+            protocol: self.protocol,
             models_cache: Arc::clone(&self.models_cache),
             model_catalog_refresh: Arc::clone(&self.model_catalog_refresh),
             provider_routing: Arc::new(RwLock::new(
