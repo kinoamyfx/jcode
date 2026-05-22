@@ -230,6 +230,14 @@ pub struct CustomOpenAiResponsesApiProvider {
     native_compaction_mode: NativeCompactionMode,
     native_compaction_threshold_tokens: usize,
     compaction_strategy: CustomCompactionStrategy,
+    /// Snapshot of `profile.prompt_cache_key` at construction time. Consulted
+    /// by `prompt_cache_key()` after the env var override and before the
+    /// legacy global `provider.prompt_cache_key` fallback.
+    prompt_cache_key_override: Option<String>,
+    /// Snapshot of `profile.prompt_cache_retention` at construction time.
+    /// Consulted by `prompt_cache_retention()` after the env var override and
+    /// before the legacy global `provider.prompt_cache_retention` fallback.
+    prompt_cache_retention_override: Option<String>,
 }
 
 impl CustomOpenAiResponsesApiProvider {
@@ -289,32 +297,54 @@ impl CustomOpenAiResponsesApiProvider {
             static_models,
             static_context_limits,
             max_output_tokens: configured_max_output_tokens(),
-            reasoning_effort: Arc::new(RwLock::new(Self::reasoning_effort_from_config())),
-            service_tier: Arc::new(RwLock::new(Self::service_tier_from_config())),
+            reasoning_effort: Arc::new(RwLock::new(Self::reasoning_effort_from_profile(profile))),
+            service_tier: Arc::new(RwLock::new(Self::service_tier_from_profile(profile))),
             native_compaction_mode: {
                 // The per-profile `compaction_strategy` overrides the legacy
                 // global `openai_native_compaction_mode` for ccs. When the
                 // profile asks for "jcode" we clamp the native mode to Off so
                 // the info panel / `/compact` UI never advertises a native
                 // path we will not actually take. When the profile opts into
-                // native_*, we still read the global mode field (auto/explicit
-                // toggle) for backward compatibility.
+                // native_*, the auto/explicit toggle reads from the profile's
+                // `native_compaction_mode` field first, falling back to the
+                // legacy global field for backward compatibility.
                 let strategy = CustomCompactionStrategy::from_profile(profile);
                 if matches!(strategy, CustomCompactionStrategy::Jcode) {
                     NativeCompactionMode::Off
                 } else {
-                    NativeCompactionMode::from_config(
-                        &crate::config::config()
-                            .provider
-                            .openai_native_compaction_mode,
-                    )
+                    let raw = profile
+                        .native_compaction_mode
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| {
+                            crate::config::config()
+                                .provider
+                                .openai_native_compaction_mode
+                                .clone()
+                        });
+                    NativeCompactionMode::from_config(&raw)
                 }
             },
-            native_compaction_threshold_tokens: crate::config::config()
-                .provider
-                .openai_native_compaction_threshold_tokens
+            native_compaction_threshold_tokens: profile
+                .native_compaction_threshold_tokens
+                .unwrap_or_else(|| {
+                    crate::config::config()
+                        .provider
+                        .openai_native_compaction_threshold_tokens
+                })
                 .max(1000),
             compaction_strategy: CustomCompactionStrategy::from_profile(profile),
+            prompt_cache_key_override: profile
+                .prompt_cache_key
+                .clone()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            prompt_cache_retention_override: profile
+                .prompt_cache_retention
+                .clone()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
         })
     }
 
@@ -326,19 +356,30 @@ impl CustomOpenAiResponsesApiProvider {
         )
     }
 
-    fn reasoning_effort_from_config() -> Option<String> {
-        let raw = crate::config::config()
-            .provider
-            .openai_reasoning_effort
-            .clone()?;
+    /// Resolve reasoning_effort with profile-first precedence:
+    /// `profile.reasoning_effort` > legacy global `provider.openai_reasoning_effort`.
+    /// The global layer remains for backward compatibility so existing
+    /// configs keep working without churn until users migrate to the
+    /// per-profile field.
+    fn reasoning_effort_from_profile(
+        profile: &crate::config::NamedProviderConfig,
+    ) -> Option<String> {
+        let raw = profile
+            .reasoning_effort
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| crate::config::config().provider.openai_reasoning_effort.clone())?;
         Self::normalize_reasoning_effort(&raw)
     }
 
-    fn service_tier_from_config() -> Option<String> {
-        let raw = crate::config::config()
-            .provider
-            .openai_service_tier
-            .clone()?;
+    /// Resolve service_tier with profile-first precedence:
+    /// `profile.service_tier` > legacy global `provider.openai_service_tier`.
+    fn service_tier_from_profile(profile: &crate::config::NamedProviderConfig) -> Option<String> {
+        let raw = profile
+            .service_tier
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| crate::config::config().provider.openai_service_tier.clone())?;
         match Self::normalize_service_tier(&raw) {
             Ok(value) => value,
             Err(err) => {
@@ -384,9 +425,15 @@ impl CustomOpenAiResponsesApiProvider {
         }
     }
 
-    fn prompt_cache_retention(model: &str) -> Option<String> {
+    /// Resolve prompt_cache_retention with precedence:
+    /// `JCODE_OPENAI_PROMPT_CACHE_RETENTION` env > `profile.prompt_cache_retention`
+    /// > legacy global `provider.prompt_cache_retention`. If nothing is
+    /// configured, fall back to the model-default behavior (24h for models
+    /// that support extended retention).
+    fn prompt_cache_retention(&self, model: &str) -> Option<String> {
         let configured = std::env::var("JCODE_OPENAI_PROMPT_CACHE_RETENTION")
             .ok()
+            .or_else(|| self.prompt_cache_retention_override.clone())
             .or_else(|| {
                 crate::config::config()
                     .provider
@@ -411,9 +458,13 @@ impl CustomOpenAiResponsesApiProvider {
             .then_some("24h".to_string())
     }
 
-    fn prompt_cache_key() -> Option<String> {
+    /// Resolve prompt_cache_key with precedence:
+    /// `JCODE_OPENAI_PROMPT_CACHE_KEY` env > `profile.prompt_cache_key`
+    /// > legacy global `provider.prompt_cache_key`.
+    fn prompt_cache_key(&self) -> Option<String> {
         std::env::var("JCODE_OPENAI_PROMPT_CACHE_KEY")
             .ok()
+            .or_else(|| self.prompt_cache_key_override.clone())
             .or_else(|| crate::config::config().provider.prompt_cache_key.clone())
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
@@ -456,10 +507,10 @@ impl CustomOpenAiResponsesApiProvider {
         if let Some(service_tier) = self.service_tier() {
             request["service_tier"] = json!(service_tier);
         }
-        if let Some(retention) = Self::prompt_cache_retention(&model) {
+        if let Some(retention) = self.prompt_cache_retention(&model) {
             request["prompt_cache_retention"] = json!(retention);
         }
-        if let Some(cache_key) = Self::prompt_cache_key() {
+        if let Some(cache_key) = self.prompt_cache_key() {
             request["prompt_cache_key"] = json!(cache_key);
         }
         if let Some(compact_threshold) =
@@ -666,6 +717,8 @@ impl Provider for CustomOpenAiResponsesApiProvider {
             native_compaction_mode: self.native_compaction_mode,
             native_compaction_threshold_tokens: self.native_compaction_threshold_tokens,
             compaction_strategy: self.compaction_strategy,
+            prompt_cache_key_override: self.prompt_cache_key_override.clone(),
+            prompt_cache_retention_override: self.prompt_cache_retention_override.clone(),
         })
     }
 }

@@ -347,6 +347,96 @@ fn custom_anthropic_messages_provider_sends_native_effort() {
     );
 }
 
+#[test]
+fn ccsa_profile_reasoning_effort_overrides_global_anthropic_field() {
+    // P3-G2 for ccsa: the per-profile `reasoning_effort` field on the
+    // anthropic-messages profile must take precedence over both the global
+    // `anthropic_reasoning_effort` and the legacy `openai_reasoning_effort`
+    // fallback. Without this, two ccsa profiles cannot carry independent
+    // effort defaults; one global value would smear across both.
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    // Drive the config layer to read from a controlled JCODE_HOME so we
+    // can stage [provider] field values without touching the user's real
+    // config file.
+    let previous_home = std::env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", temp.path());
+    std::fs::write(
+        temp.path().join("config.toml"),
+        r#"
+        [provider]
+        anthropic_reasoning_effort = "low"
+        openai_reasoning_effort = "medium"
+        "#,
+    )
+    .expect("write config");
+    crate::config::Config::invalidate_cache();
+
+    let (api_base, request_rx) = spawn_single_response_messages_server();
+    let config = crate::config::NamedProviderConfig {
+        provider_type: crate::config::NamedProviderType::AnthropicMessagesApi,
+        base_url: api_base,
+        auth: crate::config::NamedProviderAuth::None,
+        default_model: Some("claude-opus-4-6".to_string()),
+        models: vec![crate::config::NamedProviderModelConfig {
+            id: "claude-opus-4-6".to_string(),
+            context_window: Some(800_000),
+            input: Vec::new(),
+        }],
+        // Profile-layer override: should beat both global fallbacks.
+        reasoning_effort: Some("xhigh".to_string()),
+        ..Default::default()
+    };
+    let provider =
+        crate::provider::custom_anthropic_messages::CustomAnthropicMessagesProvider::new_named(
+            "ccsa", &config,
+        )
+        .expect("provider");
+
+    // Construction-time snapshot must reflect the profile value, not the
+    // global ones.
+    assert_eq!(
+        provider.reasoning_effort().as_deref(),
+        Some("xhigh"),
+        "profile.reasoning_effort=xhigh should beat global anthropic_reasoning_effort=low and openai_reasoning_effort=medium"
+    );
+
+    // And the wire payload should carry the corresponding budget_tokens
+    // (xhigh maps to the highest budget tier).
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        let mut stream = provider
+            .complete(&single_user_text_message("hi"), &[], "system", None)
+            .await
+            .expect("fake messages request should start");
+        while let Some(event) = stream.next().await {
+            event.expect("stream event should parse");
+        }
+    });
+    let request = request_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("capture fake provider request");
+    assert!(
+        request.contains(r#""thinking":{"type":"enabled""#),
+        "ccsa with xhigh effort must serialize Anthropic native thinking payload: {request}"
+    );
+    assert!(
+        request.contains(r#""budget_tokens":"#),
+        "thinking payload must carry budget_tokens: {request}"
+    );
+
+    // Restore JCODE_HOME so other tests in this process are not affected.
+    if let Some(prev) = previous_home {
+        crate::env::set_var("JCODE_HOME", prev);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
+    crate::config::Config::invalidate_cache();
+}
+
 #[tokio::test]
 async fn test_dangling_tool_use_repair() {
     let provider = AnthropicProvider::new();

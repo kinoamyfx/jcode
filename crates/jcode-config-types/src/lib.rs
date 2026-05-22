@@ -353,6 +353,46 @@ pub struct NamedProviderConfig {
     /// native compaction and another on jcode summarization simultaneously.
     #[serde(alias = "compactionStrategy")]
     pub compaction_strategy: Option<String>,
+    /// Per-profile reasoning effort override (applies to custom providers:
+    /// ccs → OpenAI Responses `reasoning.effort`; ccsa → Anthropic
+    /// `thinking.budget_tokens` mapping). Accepted values match the global
+    /// `openai_reasoning_effort` / `anthropic_reasoning_effort`:
+    /// `none|low|medium|high|xhigh`. When `None`, falls back to the legacy
+    /// global `[provider]` field for backward compatibility.
+    #[serde(alias = "reasoningEffort")]
+    pub reasoning_effort: Option<String>,
+    /// Per-profile OpenAI service tier override (applies to ccs only).
+    /// Accepted values: `priority|fast|flex|default|off`. When `None`,
+    /// falls back to the global `openai_service_tier` field.
+    #[serde(alias = "serviceTier")]
+    pub service_tier: Option<String>,
+    /// Per-profile prompt cache key override (applies to ccs only). When
+    /// `None`, falls back to the global `prompt_cache_key`. The
+    /// `JCODE_OPENAI_PROMPT_CACHE_KEY` environment variable still wins over
+    /// both layers.
+    #[serde(alias = "promptCacheKey")]
+    pub prompt_cache_key: Option<String>,
+    /// Per-profile prompt cache retention override (applies to ccs only).
+    /// Accepted values: `in_memory|24h`. When `None`, falls back to the
+    /// global `prompt_cache_retention`. The
+    /// `JCODE_OPENAI_PROMPT_CACHE_RETENTION` environment variable still
+    /// wins over both layers.
+    #[serde(alias = "promptCacheRetention")]
+    pub prompt_cache_retention: Option<String>,
+    /// Per-profile native compaction mode override (applies to ccs only;
+    /// ccsa always uses jcode summarization regardless). Accepted values
+    /// match the global `openai_native_compaction_mode`: `auto|explicit|off`.
+    /// When `None`, falls back to the global field. Only consulted when
+    /// `compaction_strategy` resolves to a native variant; jcode strategy
+    /// clamps the effective mode to `off` regardless.
+    #[serde(alias = "nativeCompactionMode")]
+    pub native_compaction_mode: Option<String>,
+    /// Per-profile native compaction threshold tokens override (applies to
+    /// ccs only). When `None`, falls back to the global
+    /// `openai_native_compaction_threshold_tokens`. Values < 1000 are
+    /// clamped to 1000 to match the global field's invariants.
+    #[serde(alias = "nativeCompactionThresholdTokens")]
+    pub native_compaction_threshold_tokens: Option<usize>,
 }
 
 impl Default for NamedProviderConfig {
@@ -373,6 +413,12 @@ impl Default for NamedProviderConfig {
             allow_provider_pinning: false,
             models: Vec::new(),
             compaction_strategy: None,
+            reasoning_effort: None,
+            service_tier: None,
+            prompt_cache_key: None,
+            prompt_cache_retention: None,
+            native_compaction_mode: None,
+            native_compaction_threshold_tokens: None,
         }
     }
 }

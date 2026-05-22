@@ -1074,6 +1074,247 @@ fn custom_openai_responses_provider_prompt_cache_key_env_overrides_config() {
 }
 
 #[test]
+fn ccs_profile_layer_overrides_global_provider_fields() {
+    // P3-G2: the per-profile [providers.<name>] fields (reasoning_effort,
+    // service_tier, prompt_cache_key, prompt_cache_retention,
+    // native_compaction_mode, native_compaction_threshold_tokens) must take
+    // precedence over the legacy global `[provider]` fields. The wire
+    // payload should reflect the profile values, not the global ones. This
+    // is what lets ccs and ccsa each carry independent settings without
+    // smearing them through the shared global.
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    std::fs::write(
+        temp.path().join("config.toml"),
+        r#"
+        [provider]
+        openai_reasoning_effort = "low"
+        openai_service_tier = "off"
+        openai_native_compaction_threshold_tokens = 100000
+        openai_native_compaction_mode = "off"
+        prompt_cache_key = "global-cache-key"
+        prompt_cache_retention = "in_memory"
+        "#,
+    )
+    .expect("write config");
+    let _env_key = EnvVarGuard::remove("JCODE_OPENAI_PROMPT_CACHE_KEY");
+    let _env_ret = EnvVarGuard::remove("JCODE_OPENAI_PROMPT_CACHE_RETENTION");
+    crate::config::Config::invalidate_cache();
+
+    let (api_base, request_rx) = spawn_single_response_responses_server();
+    let config = crate::config::NamedProviderConfig {
+        provider_type: crate::config::NamedProviderType::OpenAiResponsesApi,
+        base_url: api_base,
+        auth: crate::config::NamedProviderAuth::None,
+        default_model: Some("gpt-5.5".to_string()),
+        models: vec![crate::config::NamedProviderModelConfig {
+            id: "gpt-5.5".to_string(),
+            context_window: Some(400_000),
+            input: Vec::new(),
+        }],
+        // Opt into native compaction so the wire payload carries the
+        // context_management field this test asserts on.
+        compaction_strategy: Some("native_auto".to_string()),
+        // Profile-layer overrides: each field should beat its global twin.
+        reasoning_effort: Some("xhigh".to_string()),
+        service_tier: Some("fast".to_string()),
+        prompt_cache_key: Some("profile-cache-key".to_string()),
+        prompt_cache_retention: Some("24h".to_string()),
+        native_compaction_mode: Some("auto".to_string()),
+        native_compaction_threshold_tokens: Some(222_222),
+        ..Default::default()
+    };
+    let provider =
+        custom_openai_responses::CustomOpenAiResponsesApiProvider::new_named("ccs", &config)
+            .expect("provider");
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        let mut stream = provider
+            .complete(&single_user_text_message("hi"), &[], "system", None)
+            .await
+            .expect("fake responses request should start");
+        while let Some(event) = stream.next().await {
+            event.expect("stream event should parse");
+        }
+    });
+
+    let request = request_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("capture fake provider request");
+    assert!(
+        request.contains(r#""reasoning":{"effort":"xhigh"}"#),
+        "profile reasoning_effort=xhigh should override global low: {request}"
+    );
+    assert!(
+        request.contains(r#""service_tier":"priority""#),
+        "profile service_tier=fast (normalized to priority) should override global off: {request}"
+    );
+    assert!(
+        request.contains(r#""prompt_cache_key":"profile-cache-key""#),
+        "profile prompt_cache_key should override global: {request}"
+    );
+    assert!(
+        request.contains(r#""prompt_cache_retention":"24h""#),
+        "profile prompt_cache_retention=24h should override global in_memory: {request}"
+    );
+    assert!(
+        request
+            .contains(r#""context_management":[{"compact_threshold":222222,"type":"compaction"}]"#)
+            || request.contains(
+                r#""context_management":[{"type":"compaction","compact_threshold":222222}]"#
+            ),
+        "profile native_compaction_threshold_tokens=222222 should override global 100000: {request}"
+    );
+    crate::config::Config::invalidate_cache();
+}
+
+#[test]
+fn ccs_profile_unset_falls_back_to_global_provider_fields() {
+    // P3-G2 contract: when a custom provider profile leaves the new
+    // per-profile fields unset (the common case for users on the legacy
+    // shape), the construction path must still honor the legacy global
+    // `[provider]` fields. This prevents the migration from breaking
+    // existing configs.
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    std::fs::write(
+        temp.path().join("config.toml"),
+        r#"
+        [provider]
+        openai_reasoning_effort = "high"
+        openai_service_tier = "fast"
+        prompt_cache_key = "legacy-global-key"
+        "#,
+    )
+    .expect("write config");
+    let _env_key = EnvVarGuard::remove("JCODE_OPENAI_PROMPT_CACHE_KEY");
+    crate::config::Config::invalidate_cache();
+
+    let (api_base, request_rx) = spawn_single_response_responses_server();
+    let config = crate::config::NamedProviderConfig {
+        provider_type: crate::config::NamedProviderType::OpenAiResponsesApi,
+        base_url: api_base,
+        auth: crate::config::NamedProviderAuth::None,
+        default_model: Some("gpt-5.5".to_string()),
+        models: vec![crate::config::NamedProviderModelConfig {
+            id: "gpt-5.5".to_string(),
+            context_window: Some(400_000),
+            input: Vec::new(),
+        }],
+        // Note: profile-layer overrides intentionally left unset.
+        // compaction_strategy also unset → defaults to "jcode" → suppresses
+        // native context_management entirely (no assertion on that field).
+        ..Default::default()
+    };
+    let provider =
+        custom_openai_responses::CustomOpenAiResponsesApiProvider::new_named("ccs", &config)
+            .expect("provider");
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        let mut stream = provider
+            .complete(&single_user_text_message("hi"), &[], "system", None)
+            .await
+            .expect("fake responses request should start");
+        while let Some(event) = stream.next().await {
+            event.expect("stream event should parse");
+        }
+    });
+
+    let request = request_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("capture fake provider request");
+    assert!(
+        request.contains(r#""reasoning":{"effort":"high"}"#),
+        "unset profile.reasoning_effort should fall back to global high: {request}"
+    );
+    assert!(
+        request.contains(r#""service_tier":"priority""#),
+        "unset profile.service_tier should fall back to global fast: {request}"
+    );
+    assert!(
+        request.contains(r#""prompt_cache_key":"legacy-global-key""#),
+        "unset profile.prompt_cache_key should fall back to global: {request}"
+    );
+    crate::config::Config::invalidate_cache();
+}
+
+#[test]
+fn ccs_env_var_still_beats_profile_layer_for_prompt_cache_key() {
+    // P3-G2 precedence contract: env var > profile > global. Even when the
+    // profile carries an explicit prompt_cache_key, the long-standing
+    // `JCODE_OPENAI_PROMPT_CACHE_KEY` escape hatch must still win so users
+    // can override per-session without editing config.
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    std::fs::write(
+        temp.path().join("config.toml"),
+        r#"
+        [provider]
+        prompt_cache_key = "global-key"
+        "#,
+    )
+    .expect("write config");
+    let _env_key = EnvVarGuard::set("JCODE_OPENAI_PROMPT_CACHE_KEY", "env-wins");
+    crate::config::Config::invalidate_cache();
+
+    let (api_base, request_rx) = spawn_single_response_responses_server();
+    let config = crate::config::NamedProviderConfig {
+        provider_type: crate::config::NamedProviderType::OpenAiResponsesApi,
+        base_url: api_base,
+        auth: crate::config::NamedProviderAuth::None,
+        default_model: Some("gpt-5.5".to_string()),
+        models: vec![crate::config::NamedProviderModelConfig {
+            id: "gpt-5.5".to_string(),
+            ..Default::default()
+        }],
+        // Profile explicitly carries a value; env should still win.
+        prompt_cache_key: Some("profile-key".to_string()),
+        ..Default::default()
+    };
+    let provider =
+        custom_openai_responses::CustomOpenAiResponsesApiProvider::new_named("ccs", &config)
+            .expect("provider");
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        let mut stream = provider
+            .complete(&single_user_text_message("hi"), &[], "system", None)
+            .await
+            .expect("fake responses request should start");
+        while let Some(event) = stream.next().await {
+            event.expect("stream event should parse");
+        }
+    });
+
+    let request = request_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("capture fake provider request");
+    assert!(
+        request.contains(r#""prompt_cache_key":"env-wins""#),
+        "env should beat profile-layer prompt_cache_key: {request}"
+    );
+    assert!(
+        !request.contains(r#""prompt_cache_key":"profile-key""#),
+        "profile value must not leak through when env is set: {request}"
+    );
+    crate::config::Config::invalidate_cache();
+}
+
+#[test]
 fn custom_openai_responses_provider_tolerates_eof_after_output_delta() {
     let _lock = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp dir");

@@ -200,7 +200,7 @@ impl CustomAnthropicMessagesProvider {
             api_base,
             auth: CustomAuth::from_profile(profile_name, profile)?,
             model: Arc::new(RwLock::new(model)),
-            reasoning_effort: Arc::new(RwLock::new(Self::reasoning_effort_from_config())),
+            reasoning_effort: Arc::new(RwLock::new(Self::reasoning_effort_from_profile(profile))),
             static_models,
             static_context_limits,
             max_tokens: configured_max_tokens(),
@@ -239,18 +239,24 @@ impl CustomAnthropicMessagesProvider {
         )
     }
 
-    fn reasoning_effort_from_config() -> Option<String> {
-        // Prefer the Anthropic-named knob since ccsa serializes effort into
-        // Anthropic's `thinking.budget_tokens`, not OpenAI's `reasoning.effort`.
-        // Fall back to the legacy `openai_reasoning_effort` field so existing
-        // user configs keep working without churn until they migrate.
+    /// Resolve reasoning_effort with precedence:
+    /// `profile.reasoning_effort` > global `provider.anthropic_reasoning_effort`
+    /// > legacy global `provider.openai_reasoning_effort`. ccsa serializes
+    /// effort into Anthropic's `thinking.budget_tokens`, not OpenAI's
+    /// `reasoning.effort`, but historically the only configured knob was the
+    /// OpenAI one. P3-G2 adds the per-profile field so users can mix multiple
+    /// ccsa profiles with different effort defaults without smearing them via
+    /// the shared global.
+    fn reasoning_effort_from_profile(
+        profile: &crate::config::NamedProviderConfig,
+    ) -> Option<String> {
         let cfg = crate::config::config();
-        let raw = cfg
-            .provider
-            .anthropic_reasoning_effort
-            .as_ref()
-            .or(cfg.provider.openai_reasoning_effort.as_ref())
-            .cloned()?;
+        let raw = profile
+            .reasoning_effort
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| cfg.provider.anthropic_reasoning_effort.clone())
+            .or_else(|| cfg.provider.openai_reasoning_effort.clone())?;
         Self::normalize_reasoning_effort(&raw)
     }
 

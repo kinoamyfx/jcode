@@ -205,6 +205,17 @@ pub(crate) fn configure_provider_profile(
         // path treats it as "jcode" (the new safe default for custom
         // providers). Users can edit the config later to opt into native_*.
         compaction_strategy: None,
+        // P3-G2 profile-level overrides: leave unset at setup time. Users
+        // can edit the config later to scope reasoning_effort / service_tier
+        // / prompt_cache_* / native_compaction_* per profile instead of
+        // sharing the legacy global `[provider]` values across all
+        // custom providers.
+        reasoning_effort: None,
+        service_tier: None,
+        prompt_cache_key: None,
+        prompt_cache_retention: None,
+        native_compaction_mode: None,
+        native_compaction_threshold_tokens: None,
     };
 
     let config_path = Config::path().ok_or_else(|| anyhow::anyhow!("No config path"))?;
