@@ -1325,4 +1325,168 @@ mod tests {
         ));
         assert!(matches!(events.get(2), Some(StreamEvent::ToolUseEnd)));
     }
+
+    // -------------------------------------------------------------------------
+    // Request-body coverage for ccsa.
+    //
+    // These tests are the regression net for the silent-failure pattern where
+    // /effort appeared to apply on the UI but never made it into the actual
+    // Anthropic Messages API request body. They MUST assert on the wire-level
+    // JSON shape, not on internal getter values.
+    // -------------------------------------------------------------------------
+
+    use crate::config::{
+        NamedProviderAuth, NamedProviderConfig, NamedProviderModelConfig, NamedProviderType,
+    };
+    use crate::message::{ContentBlock, Message, Role};
+
+    fn fresh_ccsa_profile() -> NamedProviderConfig {
+        NamedProviderConfig {
+            provider_type: NamedProviderType::AnthropicMessagesApi,
+            base_url: "https://example.test/v1".to_string(),
+            auth: NamedProviderAuth::None,
+            default_model: Some("claude-test".to_string()),
+            models: vec![NamedProviderModelConfig {
+                id: "claude-test".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn make_ccsa_provider() -> CustomAnthropicMessagesProvider {
+        CustomAnthropicMessagesProvider::new_named("ccsa-test", &fresh_ccsa_profile())
+            .expect("custom ccsa provider should construct from fixture profile")
+    }
+
+    fn sample_user_msgs() -> Vec<Message> {
+        vec![Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: "ping".to_string(),
+                cache_control: None,
+            }],
+            timestamp: None,
+            tool_duration_ms: None,
+        }]
+    }
+
+    fn body_json(req: &ApiRequest) -> serde_json::Value {
+        serde_json::to_value(req).expect("ApiRequest should serialize")
+    }
+
+    #[test]
+    fn ccsa_effort_high_serializes_thinking_payload_with_budget_tokens() {
+        let provider = make_ccsa_provider();
+        provider
+            .set_reasoning_effort("high")
+            .expect("set_reasoning_effort('high') should succeed");
+
+        let req = provider.build_request(&sample_user_msgs(), &[], "", "");
+        let body = body_json(&req);
+
+        let thinking = body
+            .get("thinking")
+            .unwrap_or_else(|| panic!("missing `thinking` block; body={body}"));
+        assert_eq!(
+            thinking.get("type").and_then(|v| v.as_str()),
+            Some("enabled"),
+            "thinking.type must be 'enabled' for ccsa, body={body}"
+        );
+        let budget = thinking
+            .get("budget_tokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or_else(|| panic!("missing thinking.budget_tokens; body={body}"));
+        assert!(
+            budget >= 1024,
+            "thinking.budget_tokens must be >= Anthropic minimum 1024, got {budget}"
+        );
+        assert!(
+            body.get("output_config").is_none(),
+            "ccsa must NOT send legacy output_config; body={body}"
+        );
+    }
+
+    #[test]
+    fn ccsa_effort_none_omits_thinking_payload() {
+        let provider = make_ccsa_provider();
+        provider
+            .set_reasoning_effort("none")
+            .expect("set_reasoning_effort('none') should succeed");
+
+        let req = provider.build_request(&sample_user_msgs(), &[], "", "");
+        let body = body_json(&req);
+
+        assert!(
+            body.get("thinking").is_none(),
+            "ccsa must omit `thinking` when effort=none; body={body}"
+        );
+    }
+
+    #[test]
+    fn ccsa_effort_levels_produce_distinct_budgets() {
+        // Regression guard: a budget mapping bug that returned the same number
+        // for every effort level would mean /effort has no observable effect.
+        let provider = make_ccsa_provider();
+
+        provider.set_reasoning_effort("medium").unwrap();
+        let medium_req = provider.build_request(&sample_user_msgs(), &[], "", "");
+        let medium = body_json(&medium_req)["thinking"]["budget_tokens"]
+            .as_u64()
+            .expect("medium thinking budget");
+
+        provider.set_reasoning_effort("high").unwrap();
+        let high_req = provider.build_request(&sample_user_msgs(), &[], "", "");
+        let high = body_json(&high_req)["thinking"]["budget_tokens"]
+            .as_u64()
+            .expect("high thinking budget");
+
+        provider.set_reasoning_effort("xhigh").unwrap();
+        let xhigh_req = provider.build_request(&sample_user_msgs(), &[], "", "");
+        let xhigh = body_json(&xhigh_req)["thinking"]["budget_tokens"]
+            .as_u64()
+            .expect("xhigh thinking budget");
+
+        assert!(
+            medium < high && high < xhigh,
+            "effort levels must produce monotonically increasing budgets, got medium={medium} high={high} xhigh={xhigh}"
+        );
+    }
+
+    #[test]
+    fn ccsa_beta_header_advertises_interleaved_thinking_for_default_model() {
+        // The wire-level beta header must include `interleaved-thinking-*` so
+        // newer Claude models will interleave thinking with tool calls when
+        // our request body carries a `thinking` payload. The unit-level boundary
+        // here is the header builder; the integration-level wiring is exercised
+        // by send-path tests once a mock HTTP layer exists.
+        let header = super::anthropic_beta_header("claude-test");
+        assert!(
+            header.contains("interleaved-thinking-"),
+            "anthropic-beta header must include interleaved-thinking-*; got {header}"
+        );
+        assert!(
+            header.contains("prompt-caching-"),
+            "anthropic-beta header must keep prompt-caching beta; got {header}"
+        );
+    }
+
+    #[test]
+    fn ccsa_thinking_budget_is_clamped_against_max_tokens() {
+        // When max_tokens is too small to leave room for the response after
+        // thinking, the provider must drop the `thinking` block rather than
+        // sending an invalid (Anthropic-rejected) payload.
+        let tiny =
+            CustomAnthropicMessagesProvider::thinking_from_effort("xhigh", /*max_tokens=*/ 256);
+        assert!(
+            tiny.is_none(),
+            "thinking must be disabled when max_tokens<1024+512 headroom"
+        );
+
+        let comfortable =
+            CustomAnthropicMessagesProvider::thinking_from_effort("medium", 32_768);
+        let budget = comfortable.expect("medium @ 32k should produce thinking");
+        assert_eq!(budget.thinking_type, "enabled");
+        assert!(budget.budget_tokens >= 1024);
+    }
 }
