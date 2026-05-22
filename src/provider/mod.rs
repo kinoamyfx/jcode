@@ -2357,8 +2357,9 @@ impl Provider for MultiProvider {
                 .custom_anthropic_messages_provider()
                 .ok_or_else(|| anyhow::anyhow!("Custom Anthropic Messages provider not available"))?
                 .set_reasoning_effort(effort),
-            _ => Err(anyhow::anyhow!(
-                "Reasoning effort is only supported for OpenAI and Anthropic Messages models"
+            other => Err(anyhow::anyhow!(
+                "Reasoning effort is not supported by the active provider ({:?}); supported on OpenAI, OpenRouter (OpenAI Responses routes), Custom OpenAI Responses, and Custom Anthropic Messages",
+                other
             )),
         }
     }
@@ -2414,8 +2415,12 @@ impl Provider for MultiProvider {
                 .custom_openai_responses_provider()
                 .ok_or_else(|| anyhow::anyhow!("Custom OpenAI Responses provider not available"))?
                 .set_service_tier(service_tier),
-            _ => Err(anyhow::anyhow!(
-                "Service tier switching is only supported for OpenAI models"
+            ActiveProvider::CustomAnthropicMessages => Err(anyhow::anyhow!(
+                "Anthropic Messages providers do not expose a service_tier knob; use reasoning_effort to control thinking budget instead"
+            )),
+            other => Err(anyhow::anyhow!(
+                "Service tier switching is not supported by the active provider ({:?}); supported on OpenAI, OpenRouter (OpenAI Responses routes), and Custom OpenAI Responses",
+                other
             )),
         }
     }
