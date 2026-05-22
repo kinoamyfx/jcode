@@ -318,9 +318,32 @@ fn custom_anthropic_messages_provider_sends_native_effort() {
     let request = request_rx
         .recv_timeout(Duration::from_secs(2))
         .expect("capture fake provider request");
+
+    // P0-E1: CustomAnthropicMessagesProvider must translate the OpenAI-style
+    // `reasoning_effort` knob into Anthropic's native `thinking` payload
+    // (`{"type":"enabled","budget_tokens": N}`). The old `output_config`
+    // shape was silently ignored by the Anthropic API, so /effort changes
+    // had no effect on extended thinking budget.
     assert!(
-        request.contains(r#""output_config":{"effort":"xhigh"}"#),
-        "request should include Anthropic output_config effort: {request}"
+        request.contains(r#""thinking":{"type":"enabled""#),
+        "request should include Anthropic thinking payload: {request}"
+    );
+    assert!(
+        request.contains(r#""budget_tokens":"#),
+        "thinking payload must carry a budget_tokens field: {request}"
+    );
+    assert!(
+        !request.contains("output_config"),
+        "request must not include the legacy output_config field: {request}"
+    );
+
+    // Beta header opted into interleaved thinking (E1).
+    let beta_header_present = request
+        .lines()
+        .any(|line| line.starts_with("anthropic-beta:") && line.contains("interleaved-thinking"));
+    assert!(
+        beta_header_present,
+        "request should advertise interleaved-thinking beta header: {request}"
     );
 }
 
