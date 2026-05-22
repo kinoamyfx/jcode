@@ -470,6 +470,22 @@ fn named_anthropic_messages_profile_uses_config_context_and_hides_openrouter_fal
             .expect("ccsa Anthropic Messages provider should accept native effort");
         assert_eq!(provider.reasoning_effort().as_deref(), Some("xhigh"));
 
+        // Regression guard for P0-B1: a model switch within the same named
+        // profile must NOT silently drop the runtime reasoning effort the
+        // user just configured. Before the snapshot/reapply fix in
+        // set_model_on_named_provider_profile, the model picker rebuilt
+        // CustomAnthropicMessagesProvider from NamedProviderConfig defaults
+        // and effort fell back to None.
+        provider
+            .set_model("claude-sonnet-4-6")
+            .expect("switch to sibling ccsa model should succeed");
+        assert_eq!(provider.model(), "claude-sonnet-4-6");
+        assert_eq!(
+            provider.reasoning_effort().as_deref(),
+            Some("xhigh"),
+            "model switch within ccsa must preserve user-chosen reasoning effort"
+        );
+
         let routes = provider.model_routes();
         assert!(
             routes.iter().any(|route| {
