@@ -37,8 +37,32 @@ use anyhow::Result;
 use async_trait::async_trait;
 #[cfg(test)]
 use jcode_provider_core::FailoverDecision;
-use std::collections::HashSet;
-use std::sync::{Arc, RwLock};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+
+/// Cache for interning custom-provider names as `&'static str` without leaking
+/// a fresh allocation on every `Provider::name()` call.
+///
+/// Previously the implementations of `name()` for the `CustomOpenAiResponses`
+/// and `CustomAnthropicMessages` variants used `Box::leak(...)` on every call,
+/// which leaked an unbounded number of `String`s over the lifetime of a long
+/// session (any code path that read `provider.name()`—logging, session keys,
+/// dispatch, telemetry—triggered another leak).
+///
+/// We instead intern each distinct provider name exactly once. The number of
+/// distinct custom-provider names in a session is bounded by the user's config,
+/// so the resident memory is bounded and stable.
+fn intern_custom_provider_name(name: &str) -> &'static str {
+    static CACHE: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = cache.lock().expect("custom provider name cache poisoned");
+    if let Some(existing) = guard.get(name) {
+        return existing;
+    }
+    let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
+    guard.insert(name.to_string(), leaked);
+    leaked
+}
 
 pub use jcode_provider_core::{
     ALL_CLAUDE_MODELS, ALL_OPENAI_MODELS, CHEAPNESS_REFERENCE_INPUT_TOKENS,
@@ -1431,11 +1455,11 @@ impl Provider for MultiProvider {
             ActiveProvider::OpenRouter => "OpenRouter",
             ActiveProvider::CustomOpenAiResponses => self
                 .custom_openai_responses_provider()
-                .map(|provider| Box::leak(provider.name().to_string().into_boxed_str()) as &str)
+                .map(|provider| intern_custom_provider_name(provider.name()))
                 .unwrap_or("CustomOpenAIResponses"),
             ActiveProvider::CustomAnthropicMessages => self
                 .custom_anthropic_messages_provider()
-                .map(|provider| Box::leak(provider.name().to_string().into_boxed_str()) as &str)
+                .map(|provider| intern_custom_provider_name(provider.name()))
                 .unwrap_or("CustomAnthropicMessages"),
         }
     }
