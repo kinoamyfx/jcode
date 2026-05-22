@@ -332,6 +332,18 @@ pub(crate) use self::state::{
     ProviderModelSelectionSource, ProviderRuntimeState, ProviderStateEvent,
 };
 
+/// Runtime knobs that should survive a model switch within the same named
+/// provider profile (see `set_model_on_named_provider_profile`).
+///
+/// Without this snapshot the underlying provider implementation would be
+/// rebuilt from `NamedProviderConfig` defaults, silently dropping any
+/// `/effort` / service-tier choice the user had already made.
+#[derive(Debug, Clone, Default)]
+struct PreservedRuntimeState {
+    reasoning_effort: Option<String>,
+    service_tier: Option<String>,
+}
+
 /// MultiProvider wraps multiple providers and allows seamless model switching
 pub struct MultiProvider {
     /// Claude Code CLI provider
@@ -842,6 +854,15 @@ impl MultiProvider {
             .get(profile_name)
             .ok_or_else(|| anyhow::anyhow!("Unknown provider profile '{}'", profile_name))?;
 
+        // Snapshot the runtime state of the existing provider for the same
+        // profile so that switching models inside one profile does not silently
+        // reset effort / service_tier / compaction settings the user just
+        // chose. This mirrors what `fork()` does on each Custom*Provider.
+        // The snapshot is keyed on profile_name (not the active provider slot)
+        // so that switching across profiles does not bleed state.
+        let preserved =
+            self.snapshot_named_profile_runtime_state(profile_name, &profile.provider_type);
+
         crate::provider_catalog::apply_named_provider_profile_env_from_config(profile_name, cfg)?;
         match profile.provider_type {
             crate::config::NamedProviderType::AnthropicMessagesApi => {
@@ -852,6 +873,10 @@ impl MultiProvider {
                     )?,
                 );
                 provider.set_model(model)?;
+                Self::reapply_named_profile_runtime_state(
+                    provider.as_ref() as &dyn Provider,
+                    preserved.as_ref(),
+                );
                 *self
                     .custom_anthropic_messages
                     .write()
@@ -866,6 +891,10 @@ impl MultiProvider {
                     )?,
                 );
                 provider.set_model(model)?;
+                Self::reapply_named_profile_runtime_state(
+                    provider.as_ref() as &dyn Provider,
+                    preserved.as_ref(),
+                );
                 *self
                     .custom_openai_responses
                     .write()
@@ -880,6 +909,10 @@ impl MultiProvider {
                         profile,
                     )?);
                 provider.set_model(model)?;
+                Self::reapply_named_profile_runtime_state(
+                    provider.as_ref() as &dyn Provider,
+                    preserved.as_ref(),
+                );
                 *self
                     .openrouter
                     .write()
@@ -888,6 +921,86 @@ impl MultiProvider {
             }
         }
         Ok(())
+    }
+
+    /// Snapshot runtime knobs (effort, service tier) that should survive a
+    /// model switch within the same named provider profile. Returns `None` if
+    /// no existing provider slot matches the requested profile.
+    fn snapshot_named_profile_runtime_state(
+        &self,
+        profile_name: &str,
+        provider_type: &crate::config::NamedProviderType,
+    ) -> Option<PreservedRuntimeState> {
+        let provider: Arc<dyn Provider> = match provider_type {
+            crate::config::NamedProviderType::AnthropicMessagesApi => {
+                let guard = self
+                    .custom_anthropic_messages
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let existing = guard.as_ref()?;
+                if existing.name() != profile_name {
+                    return None;
+                }
+                existing.clone() as Arc<dyn Provider>
+            }
+            crate::config::NamedProviderType::OpenAiResponsesApi => {
+                let guard = self
+                    .custom_openai_responses
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let existing = guard.as_ref()?;
+                if existing.name() != profile_name {
+                    return None;
+                }
+                existing.clone() as Arc<dyn Provider>
+            }
+            crate::config::NamedProviderType::OpenAiCompatible
+            | crate::config::NamedProviderType::OpenRouter => {
+                let guard = self
+                    .openrouter
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let existing = guard.as_ref()?;
+                if existing.name() != profile_name {
+                    return None;
+                }
+                existing.clone() as Arc<dyn Provider>
+            }
+        };
+
+        Some(PreservedRuntimeState {
+            reasoning_effort: provider.reasoning_effort(),
+            service_tier: provider.service_tier(),
+        })
+    }
+
+    /// Re-apply the runtime snapshot onto a freshly constructed provider. Each
+    /// setter is best-effort: providers that legitimately reject a given knob
+    /// (e.g. ccsa rejecting `service_tier`) are tolerated silently because the
+    /// state being re-applied is the state the user had already accepted.
+    fn reapply_named_profile_runtime_state(
+        provider: &dyn Provider,
+        preserved: Option<&PreservedRuntimeState>,
+    ) {
+        let Some(state) = preserved else {
+            return;
+        };
+        if let Some(effort) = state.reasoning_effort.as_deref() {
+            if let Err(err) = provider.set_reasoning_effort(effort) {
+                crate::logging::info(&format!(
+                    "set_model_on_named_provider_profile: failed to re-apply reasoning_effort='{effort}' on '{}': {err}",
+                    provider.name()
+                ));
+            }
+        }
+        if let Some(tier) = state.service_tier.as_deref() {
+            if let Err(err) = provider.set_service_tier(tier) {
+                crate::logging::info(&format!(
+                    "set_model_on_named_provider_profile: failed to re-apply service_tier='{tier}' on '{}': {err}",
+                    provider.name()
+                ));
+            }
+        }
     }
 
     fn should_replace_openrouter_after_auth_change(
