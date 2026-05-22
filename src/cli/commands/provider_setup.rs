@@ -201,6 +201,10 @@ pub(crate) fn configure_provider_profile(
             context_window: options.context_window,
             input: Vec::new(),
         }],
+        // Profile-level compaction strategy: leave unset so the construction
+        // path treats it as "jcode" (the new safe default for custom
+        // providers). Users can edit the config later to opt into native_*.
+        compaction_strategy: None,
     };
 
     let config_path = Config::path().ok_or_else(|| anyhow::anyhow!("No config path"))?;

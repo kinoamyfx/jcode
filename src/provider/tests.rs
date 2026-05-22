@@ -681,6 +681,11 @@ fn default_named_responses_profile_exposes_openai_native_controls() {
             auth = "none"
             default_model = "gpt-5.5"
             requires_api_key = false
+            # Opt back into the OpenAI server-managed native compaction so the
+            # info-panel / picker control surface stays exercised. Without
+            # this, the new per-profile default ("jcode") would hide the
+            # native mode entirely, which is its own regression test below.
+            compaction_strategy = "native_auto"
 
             [[providers.ccs.models]]
             id = "gpt-5.5"
@@ -717,6 +722,73 @@ fn default_named_responses_profile_exposes_openai_native_controls() {
         assert_eq!(provider.context_window(), 400_000);
         assert!(provider.supports_compaction());
         assert!(!provider.uses_jcode_compaction());
+
+        crate::config::Config::invalidate_cache();
+    });
+}
+
+#[test]
+fn default_named_responses_profile_uses_jcode_compaction_when_strategy_unset() {
+    // Regression guard for the new per-profile default: ccs profiles without
+    // an explicit `compaction_strategy` field must take the jcode summarization
+    // path. The info-panel / `/compact` picker must hide the native surface
+    // entirely so users don't see (and try to use) a path the dispatcher will
+    // not actually take.
+    with_clean_provider_test_env(|| {
+        let config_path = crate::config::Config::path().expect("config path");
+        std::fs::create_dir_all(config_path.parent().expect("config parent"))
+            .expect("create config parent");
+        std::fs::write(
+            &config_path,
+            r#"
+            [provider]
+            default_provider = "ccs"
+            default_model = "gpt-5.5"
+            # Note: openai_native_compaction_mode is still "auto" by default at
+            # the global layer. The profile-level default must override it to
+            # "jcode" anyway -- that's the whole point of the new knob.
+
+            [providers.ccs]
+            type = "openai-responses-api"
+            base_url = "http://127.0.0.1:5000/v1"
+            auth = "none"
+            default_model = "gpt-5.5"
+            requires_api_key = false
+            # compaction_strategy intentionally omitted -> must default to jcode.
+
+            [[providers.ccs.models]]
+            id = "gpt-5.5"
+            context_window = 400000
+            "#,
+        )
+        .expect("write config");
+        crate::config::Config::invalidate_cache();
+
+        let provider = MultiProvider::new();
+        assert_eq!(
+            provider.active_provider(),
+            ActiveProvider::CustomOpenAiResponses
+        );
+
+        assert!(
+            provider.uses_jcode_compaction(),
+            "ccs default must take the jcode compaction path so the dispatcher summarizes \
+             instead of expecting OpenAI's server to manage context"
+        );
+        assert_eq!(
+            provider.native_compaction_mode(),
+            None,
+            "ccs default must NOT advertise a native mode in the info panel / picker"
+        );
+        assert_eq!(
+            provider.native_compaction_threshold_tokens(),
+            None,
+            "ccs default must NOT advertise a native threshold"
+        );
+        assert!(
+            provider.supports_compaction(),
+            "ccs still supports compaction overall (just via the jcode path)"
+        );
 
         crate::config::Config::invalidate_cache();
     });

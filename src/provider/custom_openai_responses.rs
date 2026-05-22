@@ -46,6 +46,48 @@ impl NativeCompactionMode {
     }
 }
 
+/// Per-profile compaction strategy for the *custom* provider family (ccs/ccsa).
+/// See `NamedProviderConfig::compaction_strategy` for the rationale: each
+/// custom-provider profile independently defaults to "jcode" so users get
+/// jcode's deterministic summarization compaction unless that specific profile
+/// explicitly opts into a native path. Living at the profile layer lets users
+/// run two ccs profiles side-by-side, one on native and one on jcode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CustomCompactionStrategy {
+    /// Use jcode's own summarization compaction; suppress any native-mode
+    /// advertising even if the upstream API supports it.
+    Jcode,
+    /// Defer to OpenAI Responses native auto/explicit compaction (ccs only).
+    NativeAuto,
+    /// Same as NativeAuto but lets the picker present an "explicit" trigger.
+    NativeExplicit,
+}
+
+impl CustomCompactionStrategy {
+    pub(crate) fn from_config(raw: Option<&str>) -> Self {
+        let Some(value) = raw.map(str::trim).filter(|v| !v.is_empty()) else {
+            return Self::Jcode;
+        };
+        match value.to_ascii_lowercase().as_str() {
+            "jcode" | "summary" | "default" => Self::Jcode,
+            "native_auto" | "native-auto" | "auto" => Self::NativeAuto,
+            "native_explicit" | "native-explicit" | "explicit" => Self::NativeExplicit,
+            other => {
+                crate::logging::warn(&format!(
+                    "Unknown profile compaction_strategy '{}'; falling back to 'jcode'. Use: jcode | native_auto | native_explicit.",
+                    other
+                ));
+                Self::Jcode
+            }
+        }
+    }
+
+    /// Snapshot the strategy from a named-provider profile.
+    pub(crate) fn from_profile(profile: &crate::config::NamedProviderConfig) -> Self {
+        Self::from_config(profile.compaction_strategy.as_deref())
+    }
+}
+
 #[derive(Debug, Clone)]
 enum CustomAuth {
     AuthorizationBearer {
@@ -187,6 +229,7 @@ pub struct CustomOpenAiResponsesApiProvider {
     service_tier: Arc<RwLock<Option<String>>>,
     native_compaction_mode: NativeCompactionMode,
     native_compaction_threshold_tokens: usize,
+    compaction_strategy: CustomCompactionStrategy,
 }
 
 impl CustomOpenAiResponsesApiProvider {
@@ -248,15 +291,30 @@ impl CustomOpenAiResponsesApiProvider {
             max_output_tokens: configured_max_output_tokens(),
             reasoning_effort: Arc::new(RwLock::new(Self::reasoning_effort_from_config())),
             service_tier: Arc::new(RwLock::new(Self::service_tier_from_config())),
-            native_compaction_mode: NativeCompactionMode::from_config(
-                &crate::config::config()
-                    .provider
-                    .openai_native_compaction_mode,
-            ),
+            native_compaction_mode: {
+                // The per-profile `compaction_strategy` overrides the legacy
+                // global `openai_native_compaction_mode` for ccs. When the
+                // profile asks for "jcode" we clamp the native mode to Off so
+                // the info panel / `/compact` UI never advertises a native
+                // path we will not actually take. When the profile opts into
+                // native_*, we still read the global mode field (auto/explicit
+                // toggle) for backward compatibility.
+                let strategy = CustomCompactionStrategy::from_profile(profile);
+                if matches!(strategy, CustomCompactionStrategy::Jcode) {
+                    NativeCompactionMode::Off
+                } else {
+                    NativeCompactionMode::from_config(
+                        &crate::config::config()
+                            .provider
+                            .openai_native_compaction_mode,
+                    )
+                }
+            },
             native_compaction_threshold_tokens: crate::config::config()
                 .provider
                 .openai_native_compaction_threshold_tokens
                 .max(1000),
+            compaction_strategy: CustomCompactionStrategy::from_profile(profile),
         })
     }
 
@@ -551,11 +609,22 @@ impl Provider for CustomOpenAiResponsesApiProvider {
         // compaction is actually active. Returning `Some("off")` previously
         // confused the info panel and `/compact` selector into thinking the
         // provider was running a real native-compaction strategy.
+        //
+        // When the custom-provider strategy is "jcode" we additionally suppress
+        // any advertising even if the legacy `openai_native_compaction_mode`
+        // config still says auto/explicit, so the info panel agrees with the
+        // actual code path that runs (jcode summarization).
+        if matches!(self.compaction_strategy, CustomCompactionStrategy::Jcode) {
+            return None;
+        }
         (self.native_compaction_mode != NativeCompactionMode::Off)
             .then(|| self.native_compaction_mode.as_str().to_string())
     }
 
     fn native_compaction_threshold_tokens(&self) -> Option<usize> {
+        if matches!(self.compaction_strategy, CustomCompactionStrategy::Jcode) {
+            return None;
+        }
         (self.native_compaction_mode != NativeCompactionMode::Off)
             .then_some(self.native_compaction_threshold_tokens)
     }
@@ -565,7 +634,10 @@ impl Provider for CustomOpenAiResponsesApiProvider {
     }
 
     fn uses_jcode_compaction(&self) -> bool {
-        false
+        // ccs defaults to jcode compaction; only opt out when the user has
+        // explicitly selected a native_* strategy. See
+        // `CustomCompactionStrategy::from_config`.
+        matches!(self.compaction_strategy, CustomCompactionStrategy::Jcode)
     }
 
     fn context_window(&self) -> usize {
@@ -593,6 +665,7 @@ impl Provider for CustomOpenAiResponsesApiProvider {
             service_tier: Arc::new(RwLock::new(self.service_tier())),
             native_compaction_mode: self.native_compaction_mode,
             native_compaction_threshold_tokens: self.native_compaction_threshold_tokens,
+            compaction_strategy: self.compaction_strategy,
         })
     }
 }
@@ -965,6 +1038,87 @@ mod tests {
                 .and_then(|r| r.get("effort"))
                 .and_then(|e| e.as_str()),
             Some("xhigh")
+        );
+    }
+
+    #[test]
+    fn custom_compaction_strategy_defaults_to_jcode() {
+        // The whole point of the new knob: an unset config field means
+        // "use jcode summarization compaction", not "fall through to whatever
+        // openai_native_compaction_mode happens to say".
+        assert_eq!(
+            CustomCompactionStrategy::from_config(None),
+            CustomCompactionStrategy::Jcode
+        );
+        assert_eq!(
+            CustomCompactionStrategy::from_config(Some("")),
+            CustomCompactionStrategy::Jcode
+        );
+        assert_eq!(
+            CustomCompactionStrategy::from_config(Some("jcode")),
+            CustomCompactionStrategy::Jcode
+        );
+        assert_eq!(
+            CustomCompactionStrategy::from_config(Some("native_auto")),
+            CustomCompactionStrategy::NativeAuto
+        );
+        assert_eq!(
+            CustomCompactionStrategy::from_config(Some("native_explicit")),
+            CustomCompactionStrategy::NativeExplicit
+        );
+        // Garbage falls back to jcode (the safe default), not to native.
+        assert_eq!(
+            CustomCompactionStrategy::from_config(Some("bogus-value")),
+            CustomCompactionStrategy::Jcode
+        );
+    }
+
+    #[test]
+    fn ccs_jcode_strategy_hides_native_compaction_from_trait_methods() {
+        // Construct with the jcode strategy baked in and assert the trait
+        // surface exposed to the rest of jcode (info panel, /compact picker,
+        // dispatcher short-circuit) all agree we are running jcode compaction.
+        let mut provider = make_provider();
+        provider.compaction_strategy = CustomCompactionStrategy::Jcode;
+        provider.native_compaction_mode = NativeCompactionMode::Off;
+
+        assert!(
+            provider.uses_jcode_compaction(),
+            "jcode strategy must report uses_jcode_compaction=true so the dispatcher takes the summarization path"
+        );
+        assert_eq!(
+            provider.native_compaction_mode(),
+            None,
+            "jcode strategy must not advertise any native mode to the info panel / picker"
+        );
+        assert_eq!(
+            provider.native_compaction_threshold_tokens(),
+            None,
+            "jcode strategy must not advertise a native threshold"
+        );
+    }
+
+    #[test]
+    fn ccs_native_auto_strategy_keeps_native_compaction_advertised() {
+        // The escape hatch: when the user explicitly opts in, ccs still
+        // surfaces the native compaction surface so the info panel and
+        // /compact UI reflect reality.
+        let mut provider = make_provider();
+        provider.compaction_strategy = CustomCompactionStrategy::NativeAuto;
+        provider.native_compaction_mode = NativeCompactionMode::Auto;
+
+        assert!(
+            !provider.uses_jcode_compaction(),
+            "native_auto strategy must NOT report uses_jcode_compaction; the OpenAI server handles it"
+        );
+        assert_eq!(
+            provider.native_compaction_mode().as_deref(),
+            Some("auto"),
+            "native_auto strategy must advertise mode=auto"
+        );
+        assert!(
+            provider.native_compaction_threshold_tokens().is_some(),
+            "native_auto strategy must advertise a threshold"
         );
     }
 }

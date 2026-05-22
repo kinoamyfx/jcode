@@ -338,6 +338,21 @@ pub struct NamedProviderConfig {
     pub allow_provider_pinning: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<NamedProviderModelConfig>,
+    /// Compaction strategy for this profile (applies only to the custom
+    /// provider families: `openai-responses-api` → ccs, `anthropic-messages`
+    /// → ccsa). Values:
+    /// - `"jcode"` (default when unset): always use jcode's own summarization
+    ///   compaction; suppress any native server-side compaction the upstream
+    ///   API might support.
+    /// - `"native_auto"` / `"native_explicit"`: for ccs profiles, opt into the
+    ///   OpenAI Responses API server-managed compaction. For ccsa profiles
+    ///   these are accepted for forward-compat but currently fall back to
+    ///   `"jcode"` with a runtime warning because Anthropic Messages has no
+    ///   equivalent server-managed compaction.
+    /// Putting this at the profile layer lets users keep one upstream on
+    /// native compaction and another on jcode summarization simultaneously.
+    #[serde(alias = "compactionStrategy")]
+    pub compaction_strategy: Option<String>,
 }
 
 impl Default for NamedProviderConfig {
@@ -357,6 +372,7 @@ impl Default for NamedProviderConfig {
             model_catalog: false,
             allow_provider_pinning: false,
             models: Vec::new(),
+            compaction_strategy: None,
         }
     }
 }

@@ -140,6 +140,10 @@ pub struct CustomAnthropicMessagesProvider {
     static_models: Vec<String>,
     static_context_limits: HashMap<String, usize>,
     max_tokens: u32,
+    /// Snapshotted from the profile at construction so we can both honor the
+    /// per-profile knob and emit a one-shot warning on construction when the
+    /// user picked a native_* mode that ccsa cannot actually implement.
+    compaction_strategy: crate::provider::custom_openai_responses::CustomCompactionStrategy,
 }
 
 impl CustomAnthropicMessagesProvider {
@@ -200,6 +204,30 @@ impl CustomAnthropicMessagesProvider {
             static_models,
             static_context_limits,
             max_tokens: configured_max_tokens(),
+            compaction_strategy: {
+                let strategy =
+                    crate::provider::custom_openai_responses::CustomCompactionStrategy::from_profile(
+                        profile,
+                    );
+                if !matches!(
+                    strategy,
+                    crate::provider::custom_openai_responses::CustomCompactionStrategy::Jcode
+                ) {
+                    // ccsa cannot honor native_* because Anthropic Messages has no
+                    // server-managed compaction. Warn loudly at construction time
+                    // (one-shot) so config drift is visible rather than silently
+                    // swallowed on every request.
+                    crate::logging::warn(&format!(
+                        "Provider profile '{}' (anthropic-messages) requested compaction_strategy='{}' but Anthropic Messages has no server-managed compaction; ccsa will fall back to jcode summarization.",
+                        profile_name,
+                        profile
+                            .compaction_strategy
+                            .as_deref()
+                            .unwrap_or("<unset>")
+                    ));
+                }
+                strategy
+            },
         })
     }
 
@@ -624,6 +652,11 @@ impl Provider for CustomAnthropicMessagesProvider {
     }
 
     fn uses_jcode_compaction(&self) -> bool {
+        // ccsa always uses jcode summarization compaction: Anthropic Messages
+        // has no equivalent server-managed compaction path. If the profile
+        // asked for native_*, we already emitted a one-shot warning in
+        // `new_named`; here we just keep the dispatcher on the jcode path.
+        let _ = self.compaction_strategy; // snapshot retained for debug/info parity
         true
     }
 
@@ -649,6 +682,7 @@ impl Provider for CustomAnthropicMessagesProvider {
             static_models: self.static_models.clone(),
             static_context_limits: self.static_context_limits.clone(),
             max_tokens: self.max_tokens,
+            compaction_strategy: self.compaction_strategy,
         })
     }
 }
@@ -1495,5 +1529,28 @@ mod tests {
         let budget = comfortable.expect("medium @ 32k should produce thinking");
         assert_eq!(budget.thinking_type, "enabled");
         assert!(budget.budget_tokens >= 1024);
+    }
+
+    #[test]
+    fn ccsa_compaction_strategy_semantics_are_jcode_regardless_of_config() {
+        // ccsa always uses jcode summarization; Anthropic Messages has no
+        // server-managed compaction. The trait method `uses_jcode_compaction`
+        // is hard-coded to `true` (see provider impl). This test guards the
+        // *intent classification*: any non-jcode strategy value must be
+        // recognized as "non-jcode" so the warn-and-fall-back branch fires.
+        use crate::provider::custom_openai_responses::CustomCompactionStrategy;
+
+        assert!(matches!(
+            CustomCompactionStrategy::from_config(None),
+            CustomCompactionStrategy::Jcode
+        ));
+        assert!(!matches!(
+            CustomCompactionStrategy::from_config(Some("native_auto")),
+            CustomCompactionStrategy::Jcode
+        ));
+        assert!(!matches!(
+            CustomCompactionStrategy::from_config(Some("native_explicit")),
+            CustomCompactionStrategy::Jcode
+        ));
     }
 }

@@ -886,6 +886,11 @@ fn custom_openai_responses_provider_sends_openai_responses_preferences() {
             context_window: Some(400_000),
             input: Vec::new(),
         }],
+        // Opt this profile back into native OpenAI compaction so the request
+        // body actually carries the `context_management` field this test
+        // asserts on. The new per-profile default is "jcode", which would
+        // (correctly) suppress that field entirely.
+        compaction_strategy: Some("native_auto".to_string()),
         ..Default::default()
     };
     let provider =
@@ -972,6 +977,11 @@ fn custom_openai_responses_provider_exposes_native_effort_fast_and_compaction_co
             context_window: Some(400_000),
             input: Vec::new(),
         }],
+        // Pin the profile back onto the native compaction surface so this
+        // legacy contract test (which guards the native picker/info-panel
+        // controls) keeps exercising that path. The new per-profile default
+        // is "jcode", which suppresses native advertising entirely.
+        compaction_strategy: Some("native_auto".to_string()),
         ..Default::default()
     };
     let provider =
