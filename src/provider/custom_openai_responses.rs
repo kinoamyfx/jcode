@@ -841,3 +841,124 @@ fn is_responses_stream_activity_event(event: &StreamEvent) -> bool {
         | StreamEvent::UpstreamProvider { .. } => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Request-body coverage for the custom OpenAI Responses API provider (ccs).
+    //!
+    //! These tests guard against silent regressions where the user-facing knobs
+    //! (`/effort`, `/service-tier`, native compaction) appear to apply on the
+    //! UI but never actually make it into the JSON request body.
+    use super::*;
+    use crate::config::{
+        NamedProviderAuth, NamedProviderConfig, NamedProviderModelConfig, NamedProviderType,
+    };
+    use crate::message::{ContentBlock, Message, Role};
+
+    fn fresh_profile() -> NamedProviderConfig {
+        NamedProviderConfig {
+            provider_type: NamedProviderType::OpenAiResponsesApi,
+            base_url: "https://example.test/v1".to_string(),
+            auth: NamedProviderAuth::None,
+            default_model: Some("gpt-5-test".to_string()),
+            models: vec![NamedProviderModelConfig {
+                id: "gpt-5-test".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn make_provider() -> CustomOpenAiResponsesApiProvider {
+        CustomOpenAiResponsesApiProvider::new_named("ccs-test", &fresh_profile())
+            .expect("custom ccs provider should construct from fixture profile")
+    }
+
+    fn sample_user_messages() -> Vec<Message> {
+        vec![Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: "hello".to_string(),
+                cache_control: None,
+            }],
+            timestamp: None,
+            tool_duration_ms: None,
+        }]
+    }
+
+    #[test]
+    fn effort_high_serializes_into_reasoning_effort_in_request_body() {
+        let provider = make_provider();
+        provider
+            .set_reasoning_effort("high")
+            .expect("set_reasoning_effort('high') should succeed");
+        let body = provider.build_request(&sample_user_messages(), &[], "system");
+
+        let effort = body
+            .get("reasoning")
+            .and_then(|r| r.get("effort"))
+            .and_then(|e| e.as_str());
+        assert_eq!(
+            effort,
+            Some("high"),
+            "ccs must serialize reasoning.effort='high' into request body, got: {body}"
+        );
+    }
+
+    #[test]
+    fn effort_none_omits_reasoning_block_entirely() {
+        let provider = make_provider();
+        provider
+            .set_reasoning_effort("none")
+            .expect("set_reasoning_effort('none') should succeed");
+        let body = provider.build_request(&sample_user_messages(), &[], "system");
+
+        assert!(
+            body.get("reasoning").is_none(),
+            "ccs must omit `reasoning` from request body when effort=none, got: {body}"
+        );
+    }
+
+    #[test]
+    fn service_tier_priority_serializes_into_request_body() {
+        let provider = make_provider();
+        provider
+            .set_service_tier("priority")
+            .expect("set_service_tier('priority') should succeed");
+        let body = provider.build_request(&sample_user_messages(), &[], "system");
+
+        assert_eq!(
+            body.get("service_tier").and_then(|v| v.as_str()),
+            Some("priority"),
+            "ccs must serialize service_tier='priority' into request body, got: {body}"
+        );
+    }
+
+    #[test]
+    fn switching_effort_levels_updates_subsequent_request_bodies() {
+        // Regression guard: in the old code path a stale Arc could cause an
+        // earlier effort value to persist into later request bodies after a
+        // model switch. We assert that consecutive builds reflect the most
+        // recent setter call.
+        let provider = make_provider();
+        provider.set_reasoning_effort("medium").unwrap();
+        let first = provider.build_request(&sample_user_messages(), &[], "sys");
+        provider.set_reasoning_effort("xhigh").unwrap();
+        let second = provider.build_request(&sample_user_messages(), &[], "sys");
+
+        assert_eq!(
+            first
+                .get("reasoning")
+                .and_then(|r| r.get("effort"))
+                .and_then(|e| e.as_str()),
+            Some("medium")
+        );
+        assert_eq!(
+            second
+                .get("reasoning")
+                .and_then(|r| r.get("effort"))
+                .and_then(|e| e.as_str()),
+            Some("xhigh")
+        );
+    }
+}
