@@ -155,6 +155,12 @@ pub(super) fn custom_openai_profile_id_for_route(route: &PickerOption) -> Option
             return Some(profile_id);
         }
     }
+    if let Some(("anthropic-messages-api", profile_id)) = route.api_method.split_once(':') {
+        let profile_id = profile_id.trim();
+        if !profile_id.is_empty() {
+            return Some(profile_id);
+        }
+    }
 
     if route.api_method == "openai-compatible" {
         return crate::provider_catalog::openai_compatible_profile_id_for_display_name(

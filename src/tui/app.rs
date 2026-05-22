@@ -1585,9 +1585,14 @@ impl App {
             return false;
         }
         if !previous.message_hashes.is_empty() && !current.message_hashes.is_empty() {
-            return current.message_hashes.len() >= previous.message_hashes.len()
-                && current.message_hashes[..previous.message_hashes.len()]
-                    == previous.message_hashes;
+            let comparable_len = current
+                .message_hashes
+                .len()
+                .min(previous.message_hashes.len())
+                .min(previous.message_count);
+            return comparable_len > 0
+                && current.message_hashes[..comparable_len]
+                    == previous.message_hashes[..comparable_len];
         }
         if previous.message_count == current.message_count {
             current.messages_hash == previous.messages_hash

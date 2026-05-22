@@ -7,6 +7,8 @@ pub mod bedrock;
 pub mod claude;
 pub mod copilot;
 pub mod cursor;
+pub mod custom_anthropic_messages;
+pub mod custom_openai_responses;
 mod dispatch;
 mod failover;
 mod fingerprint;
@@ -35,6 +37,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 #[cfg(test)]
 use jcode_provider_core::FailoverDecision;
+use std::collections::HashSet;
 use std::sync::{Arc, RwLock};
 
 pub use jcode_provider_core::{
@@ -153,6 +156,7 @@ pub(crate) fn named_provider_static_routes(
         profile.provider_type,
         crate::config::NamedProviderType::OpenAiCompatible
             | crate::config::NamedProviderType::OpenAiResponsesApi
+            | crate::config::NamedProviderType::AnthropicMessagesApi
     ) {
         return Vec::new();
     }
@@ -180,12 +184,18 @@ pub(crate) fn named_provider_static_routes(
         crate::config::NamedProviderType::OpenAiResponsesApi => {
             format!("openai-responses-api:{}", name)
         }
+        crate::config::NamedProviderType::AnthropicMessagesApi => {
+            format!("anthropic-messages-api:{}", name)
+        }
         crate::config::NamedProviderType::OpenRouter => return Vec::new(),
     };
     let provider = name.to_string();
     let detail = match profile.provider_type {
         crate::config::NamedProviderType::OpenAiResponsesApi => {
             format!("{} · responses", profile.base_url)
+        }
+        crate::config::NamedProviderType::AnthropicMessagesApi => {
+            format!("{} · messages", profile.base_url)
         }
         _ => profile.base_url.clone(),
     };
@@ -201,6 +211,72 @@ pub(crate) fn named_provider_static_routes(
             available: true,
             detail: detail.clone(),
             cheapness: None,
+        })
+        .collect()
+}
+
+fn is_generic_openai_compatible_profile_route(route: &ModelRoute) -> bool {
+    route.api_method == "openai-compatible"
+        || route.api_method == "openai-compatible:openai-compatible"
+        || route.provider.eq_ignore_ascii_case("OpenAI-compatible")
+}
+
+fn prefer_active_direct_openai_compatible_routes(
+    routes: Vec<ModelRoute>,
+    active_api_method: Option<&str>,
+    active_models: &HashSet<String>,
+) -> Vec<ModelRoute> {
+    let Some(active_api_method) = active_api_method else {
+        return routes;
+    };
+    if active_models.is_empty() || active_api_method == "openai-compatible:openai-compatible" {
+        return routes;
+    }
+
+    routes
+        .into_iter()
+        .filter(|route| {
+            !(active_models.contains(&route.model)
+                && route.api_method != active_api_method
+                && is_generic_openai_compatible_profile_route(route))
+        })
+        .collect()
+}
+
+fn is_builtin_or_generic_model_route(route: &ModelRoute) -> bool {
+    is_generic_openai_compatible_profile_route(route)
+        || matches!(
+            route.api_method.as_str(),
+            "openrouter"
+                | "claude-oauth"
+                | "api-key"
+                | "openai-oauth"
+                | "openai-api-key"
+                | "code-assist-oauth"
+                | "copilot"
+                | "cursor"
+                | "bedrock"
+        )
+}
+
+fn prefer_active_named_custom_provider_routes(
+    routes: Vec<ModelRoute>,
+    active_api_method: Option<&str>,
+    active_models: &HashSet<String>,
+) -> Vec<ModelRoute> {
+    let Some(active_api_method) = active_api_method else {
+        return routes;
+    };
+    if active_models.is_empty() {
+        return routes;
+    }
+
+    routes
+        .into_iter()
+        .filter(|route| {
+            !(active_models.contains(&route.model)
+                && route.api_method != active_api_method
+                && is_builtin_or_generic_model_route(route))
         })
         .collect()
 }
@@ -250,7 +326,7 @@ pub use self::models::{
 };
 use self::pricing::cheapness_for_route;
 pub use self::selection::DefaultModelSelection;
-use self::selection::{ActiveProvider, ProviderAvailability};
+use self::selection::{ActiveProvider, ConfigProviderSelection, ProviderAvailability};
 use self::state::ProviderState;
 pub(crate) use self::state::{
     ProviderModelSelectionSource, ProviderRuntimeState, ProviderStateEvent,
@@ -275,6 +351,12 @@ pub struct MultiProvider {
     bedrock: RwLock<Option<Arc<bedrock::BedrockProvider>>>,
     /// OpenRouter API provider
     openrouter: RwLock<Option<Arc<openrouter::OpenRouterProvider>>>,
+    /// Custom OpenAI Responses API provider profiles
+    custom_openai_responses:
+        RwLock<Option<Arc<custom_openai_responses::CustomOpenAiResponsesApiProvider>>>,
+    /// Custom Anthropic Messages API provider profiles
+    custom_anthropic_messages:
+        RwLock<Option<Arc<custom_anthropic_messages::CustomAnthropicMessagesProvider>>>,
     active: RwLock<ActiveProvider>,
     /// Use Claude CLI instead of direct API (legacy mode)
     use_claude_cli: bool,
@@ -512,6 +594,40 @@ impl MultiProvider {
         );
     }
 
+    fn ensure_provider_lock_allows_named_provider_profile(
+        &self,
+        profile_name: &str,
+        requested_model: &str,
+    ) -> Result<()> {
+        let Some(forced) = self.forced_provider else {
+            return Ok(());
+        };
+        let cfg = crate::config::config();
+        let expected = cfg
+            .providers
+            .get(profile_name)
+            .map(|profile| match profile.provider_type {
+                crate::config::NamedProviderType::AnthropicMessagesApi => {
+                    ActiveProvider::CustomAnthropicMessages
+                }
+                crate::config::NamedProviderType::OpenAiResponsesApi => {
+                    ActiveProvider::CustomOpenAiResponses
+                }
+                crate::config::NamedProviderType::OpenAiCompatible
+                | crate::config::NamedProviderType::OpenRouter => ActiveProvider::OpenRouter,
+            })
+            .unwrap_or(ActiveProvider::OpenRouter);
+        if forced == expected {
+            return Ok(());
+        }
+        anyhow::bail!(
+            "Model '{}' targets provider profile '{}' but --provider is locked to {}.",
+            requested_model,
+            profile_name,
+            Self::provider_label(forced),
+        );
+    }
+
     fn ensure_provider_lock_allows_openai_compatible_profile(
         &self,
         requested_model: &str,
@@ -622,7 +738,67 @@ impl MultiProvider {
                 self.set_active_provider(ActiveProvider::OpenRouter);
                 Ok(())
             }
+            ActiveProvider::CustomOpenAiResponses => {
+                let Some(provider) = self.custom_openai_responses_provider() else {
+                    anyhow::bail!(
+                        "Custom OpenAI Responses provider profile is not available. Configure an openai-responses-api provider profile first."
+                    );
+                };
+                provider.set_model(model)?;
+                self.set_active_provider(ActiveProvider::CustomOpenAiResponses);
+                Ok(())
+            }
+            ActiveProvider::CustomAnthropicMessages => {
+                let Some(provider) = self.custom_anthropic_messages_provider() else {
+                    anyhow::bail!(
+                        "Custom Anthropic Messages provider profile is not available. Configure an anthropic-messages-api provider profile first."
+                    );
+                };
+                provider.set_model(model)?;
+                self.set_active_provider(ActiveProvider::CustomAnthropicMessages);
+                Ok(())
+            }
         }
+    }
+
+    fn active_profile_provider_for_unqualified_model(
+        &self,
+        requested_model: &str,
+    ) -> Option<ActiveProvider> {
+        let requested_model = requested_model.trim();
+        if requested_model.is_empty() {
+            return None;
+        }
+
+        let active = self.active_provider();
+        let accepts_model = match active {
+            ActiveProvider::CustomOpenAiResponses => self
+                .custom_openai_responses_provider()
+                .is_some_and(|provider| {
+                    provider
+                        .available_models_for_switching()
+                        .iter()
+                        .any(|model| model == requested_model)
+                }),
+            ActiveProvider::CustomAnthropicMessages => self
+                .custom_anthropic_messages_provider()
+                .is_some_and(|provider| {
+                    provider
+                        .available_models_for_switching()
+                        .iter()
+                        .any(|model| model == requested_model)
+                }),
+            ActiveProvider::OpenRouter => self.openrouter_provider().is_some_and(|provider| {
+                provider.direct_openai_compatible_route_parts().is_some()
+                    && provider
+                        .available_models_for_switching()
+                        .iter()
+                        .any(|model| model == requested_model)
+            }),
+            _ => false,
+        };
+
+        accepts_model.then_some(active)
     }
 
     fn set_model_on_openai_compatible_profile(
@@ -667,16 +843,50 @@ impl MultiProvider {
             .ok_or_else(|| anyhow::anyhow!("Unknown provider profile '{}'", profile_name))?;
 
         crate::provider_catalog::apply_named_provider_profile_env_from_config(profile_name, cfg)?;
-        let provider = Arc::new(openrouter::OpenRouterProvider::new_named_openai_compatible(
-            profile_name,
-            profile,
-        )?);
-        provider.set_model(model)?;
-        *self
-            .openrouter
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(provider);
-        self.set_active_provider(ActiveProvider::OpenRouter);
+        match profile.provider_type {
+            crate::config::NamedProviderType::AnthropicMessagesApi => {
+                let provider = Arc::new(
+                    custom_anthropic_messages::CustomAnthropicMessagesProvider::new_named(
+                        profile_name,
+                        profile,
+                    )?,
+                );
+                provider.set_model(model)?;
+                *self
+                    .custom_anthropic_messages
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(provider);
+                self.set_active_provider(ActiveProvider::CustomAnthropicMessages);
+            }
+            crate::config::NamedProviderType::OpenAiResponsesApi => {
+                let provider = Arc::new(
+                    custom_openai_responses::CustomOpenAiResponsesApiProvider::new_named(
+                        profile_name,
+                        profile,
+                    )?,
+                );
+                provider.set_model(model)?;
+                *self
+                    .custom_openai_responses
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(provider);
+                self.set_active_provider(ActiveProvider::CustomOpenAiResponses);
+            }
+            crate::config::NamedProviderType::OpenAiCompatible
+            | crate::config::NamedProviderType::OpenRouter => {
+                let provider =
+                    Arc::new(openrouter::OpenRouterProvider::new_named_openai_compatible(
+                        profile_name,
+                        profile,
+                    )?);
+                provider.set_model(model)?;
+                *self
+                    .openrouter
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(provider);
+                self.set_active_provider(ActiveProvider::OpenRouter);
+            }
+        }
         Ok(())
     }
 
@@ -738,7 +948,50 @@ impl MultiProvider {
         }
 
         if openrouter::OpenRouterProvider::has_credentials() {
-            match openrouter::OpenRouterProvider::new() {
+            let cfg = crate::config::config();
+            let named_profile = std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .or_else(|| {
+                    cfg.provider
+                        .default_provider
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|provider| cfg.providers.contains_key(*provider))
+                        .map(ToString::to_string)
+                });
+            let provider_result = if let Some(profile_name) = named_profile.as_deref() {
+                if let Some(profile) = cfg.providers.get(profile_name) {
+                    if matches!(
+                        profile.provider_type,
+                        crate::config::NamedProviderType::AnthropicMessagesApi
+                            | crate::config::NamedProviderType::OpenAiResponsesApi
+                    ) {
+                        Err(anyhow::anyhow!(
+                            "provider profile '{}' uses a custom API transport, not OpenRouter/OpenAI-compatible chat transport",
+                            profile_name
+                        ))
+                    } else if let Err(err) =
+                        crate::provider_catalog::apply_named_provider_profile_env_from_config(
+                            profile_name,
+                            cfg,
+                        )
+                    {
+                        Err(err)
+                    } else {
+                        openrouter::OpenRouterProvider::new_named_openai_compatible(
+                            profile_name,
+                            profile,
+                        )
+                    }
+                } else {
+                    openrouter::OpenRouterProvider::new()
+                }
+            } else {
+                openrouter::OpenRouterProvider::new()
+            };
+            match provider_result {
                 Ok(provider) => {
                     let should_install = if preserve_existing_openrouter_profile {
                         self.openrouter_provider()
@@ -772,6 +1025,87 @@ impl MultiProvider {
                         "Failed to hot-initialize OpenRouter/OpenAI-compatible provider after auth change: {}",
                         e
                     ));
+                }
+            }
+        }
+
+        {
+            let cfg = crate::config::config();
+            let named_profile = std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .or_else(|| {
+                    cfg.provider
+                        .default_provider
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|provider| cfg.providers.contains_key(*provider))
+                        .map(ToString::to_string)
+                });
+            if let Some(profile_name) = named_profile.as_deref()
+                && let Some(profile) = cfg.providers.get(profile_name)
+            {
+                match profile.provider_type {
+                    crate::config::NamedProviderType::AnthropicMessagesApi => {
+                        match crate::provider_catalog::apply_named_provider_profile_env_from_config(
+                            profile_name,
+                            cfg,
+                        )
+                        .and_then(|_| {
+                            custom_anthropic_messages::CustomAnthropicMessagesProvider::new_named(
+                                profile_name,
+                                profile,
+                            )
+                        }) {
+                            Ok(provider) => {
+                                crate::logging::info(
+                                    "Hot-initialized custom Anthropic Messages provider after auth change",
+                                );
+                                *self
+                                    .custom_anthropic_messages
+                                    .write()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                                    Some(Arc::new(provider));
+                            }
+                            Err(e) => {
+                                crate::logging::info(&format!(
+                                    "Failed to hot-initialize custom Anthropic Messages provider after auth change: {}",
+                                    e
+                                ));
+                            }
+                        }
+                    }
+                    crate::config::NamedProviderType::OpenAiResponsesApi => {
+                        match crate::provider_catalog::apply_named_provider_profile_env_from_config(
+                            profile_name,
+                            cfg,
+                        )
+                        .and_then(|_| {
+                            custom_openai_responses::CustomOpenAiResponsesApiProvider::new_named(
+                                profile_name,
+                                profile,
+                            )
+                        }) {
+                            Ok(provider) => {
+                                crate::logging::info(
+                                    "Hot-initialized custom OpenAI Responses provider after auth change",
+                                );
+                                *self
+                                    .custom_openai_responses
+                                    .write()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                                    Some(Arc::new(provider));
+                            }
+                            Err(e) => {
+                                crate::logging::info(&format!(
+                                    "Failed to hot-initialize custom OpenAI Responses provider after auth change: {}",
+                                    e
+                                ));
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -868,6 +1202,12 @@ impl MultiProvider {
         if let Some(openrouter) = self.openrouter_provider() {
             Self::spawn_post_auth_model_refresh(openrouter, "OpenRouter");
         }
+        if let Some(provider) = self.custom_openai_responses_provider() {
+            Self::spawn_post_auth_model_refresh(provider, "Custom OpenAI Responses");
+        }
+        if let Some(provider) = self.custom_anthropic_messages_provider() {
+            Self::spawn_post_auth_model_refresh(provider, "Custom Anthropic Messages");
+        }
         if let Some(bedrock) = self.bedrock_provider() {
             Self::spawn_post_auth_model_refresh(bedrock, "AWS Bedrock");
         }
@@ -896,7 +1236,25 @@ impl MultiProvider {
         }) && let Some(selection) =
             Self::resolve_config_provider_selection(pref, crate::config::config())
         {
-            return self.set_model_on_provider(selection.active_provider(), model);
+            return match selection {
+                ConfigProviderSelection::BuiltIn(provider) => {
+                    self.set_model_on_provider(provider, model)
+                }
+                ConfigProviderSelection::OpenAiCompatibleProfile(profile_id) => {
+                    let profile =
+                        crate::provider_catalog::openai_compatible_profile_by_id(profile_id)
+                            .ok_or_else(|| {
+                                anyhow::anyhow!(
+                                    "Unknown OpenAI-compatible provider profile '{}'",
+                                    profile_id
+                                )
+                            })?;
+                    self.set_model_on_openai_compatible_profile(profile, model)
+                }
+                ConfigProviderSelection::NamedProfile(profile_name) => {
+                    self.set_model_on_named_provider_profile(&profile_name, model)
+                }
+            };
         }
 
         self.set_model(model)
@@ -958,6 +1316,26 @@ impl Provider for MultiProvider {
             ActiveProvider::Cursor => "Cursor",
             ActiveProvider::Bedrock => "Bedrock",
             ActiveProvider::OpenRouter => "OpenRouter",
+            ActiveProvider::CustomOpenAiResponses => self
+                .custom_openai_responses_provider()
+                .map(|provider| Box::leak(provider.name().to_string().into_boxed_str()) as &str)
+                .unwrap_or("CustomOpenAIResponses"),
+            ActiveProvider::CustomAnthropicMessages => self
+                .custom_anthropic_messages_provider()
+                .map(|provider| Box::leak(provider.name().to_string().into_boxed_str()) as &str)
+                .unwrap_or("CustomAnthropicMessages"),
+        }
+    }
+
+    fn session_provider_key(&self) -> Option<String> {
+        match self.active_provider() {
+            ActiveProvider::CustomOpenAiResponses => self
+                .custom_openai_responses_provider()
+                .map(|provider| provider.name().to_string()),
+            ActiveProvider::CustomAnthropicMessages => self
+                .custom_anthropic_messages_provider()
+                .map(|provider| provider.name().to_string()),
+            _ => crate::session::derive_session_provider_key(self.name()),
         }
     }
 
@@ -1001,6 +1379,14 @@ impl Provider for MultiProvider {
                 .openrouter_provider()
                 .map(|o| o.model())
                 .unwrap_or_else(|| "anthropic/claude-sonnet-4".to_string()),
+            ActiveProvider::CustomOpenAiResponses => self
+                .custom_openai_responses_provider()
+                .map(|o| o.model())
+                .unwrap_or_else(|| "gpt-5.5".to_string()),
+            ActiveProvider::CustomAnthropicMessages => self
+                .custom_anthropic_messages_provider()
+                .map(|o| o.model())
+                .unwrap_or_else(|| "claude-opus-4-6".to_string()),
         }
     }
 
@@ -1042,6 +1428,14 @@ impl Provider for MultiProvider {
                 .openrouter_provider()
                 .map(|provider| provider.supports_image_input())
                 .unwrap_or(false),
+            ActiveProvider::CustomOpenAiResponses => self
+                .custom_openai_responses_provider()
+                .map(|provider| provider.supports_image_input())
+                .unwrap_or(false),
+            ActiveProvider::CustomAnthropicMessages => self
+                .custom_anthropic_messages_provider()
+                .map(|provider| provider.supports_image_input())
+                .unwrap_or(false),
         }
     }
 
@@ -1063,7 +1457,10 @@ impl Provider for MultiProvider {
         if let Some((profile_name, target_model)) =
             Self::named_provider_model_prefix(requested_model)
         {
-            self.ensure_provider_lock_allows_openai_compatible_profile(requested_model)?;
+            self.ensure_provider_lock_allows_named_provider_profile(
+                &profile_name,
+                requested_model,
+            )?;
             return self.set_model_on_named_provider_profile(&profile_name, &target_model);
         }
 
@@ -1083,6 +1480,12 @@ impl Provider for MultiProvider {
         // providers' IDs, and GitHub Copilot uses Claude-looking dotted names.
         if let Some(forced) = self.forced_provider {
             return self.set_model_on_provider(forced, requested_model);
+        }
+
+        if let Some(active_profile_provider) =
+            self.active_profile_provider_for_unqualified_model(requested_model)
+        {
+            return self.set_model_on_provider(active_profile_provider, requested_model);
         }
 
         // Normalize Copilot-style model names (dots -> hyphens) to canonical form.
@@ -1162,6 +1565,14 @@ impl Provider for MultiProvider {
                 .openrouter_provider()
                 .map(|openrouter| openrouter.available_models_for_switching())
                 .unwrap_or_default(),
+            ActiveProvider::CustomOpenAiResponses => self
+                .custom_openai_responses_provider()
+                .map(|provider| provider.available_models_for_switching())
+                .unwrap_or_default(),
+            ActiveProvider::CustomAnthropicMessages => self
+                .custom_anthropic_messages_provider()
+                .map(|provider| provider.available_models_for_switching())
+                .unwrap_or_default(),
         }
     }
 
@@ -1207,6 +1618,23 @@ impl Provider for MultiProvider {
         self.spawn_anthropic_catalog_refresh_if_needed();
         self.spawn_openai_catalog_refresh_if_needed();
 
+        let openrouter_provider_for_direct = self.openrouter_provider();
+        let active_direct_openai_compatible_api_method = openrouter_provider_for_direct
+            .as_ref()
+            .and_then(|openrouter| openrouter.direct_openai_compatible_route_parts())
+            .map(|(_, api_method, _)| api_method);
+        let active_direct_openai_compatible_models: HashSet<String> =
+            if active_direct_openai_compatible_api_method.is_some() {
+                openrouter_provider_for_direct
+                    .as_ref()
+                    .map(|openrouter| openrouter.available_models_display().into_iter().collect())
+                    .unwrap_or_default()
+            } else {
+                HashSet::new()
+            };
+        let suppress_unconfigured_builtin_routes =
+            active_direct_openai_compatible_api_method.is_some();
+
         let mut routes = Vec::new();
         let mut openrouter_models = 0usize;
         let mut openrouter_endpoint_cache_hits = 0usize;
@@ -1214,14 +1642,49 @@ impl Provider for MultiProvider {
         let mut openrouter_scheduled_endpoint_refreshes = 0usize;
         let has_oauth = self.has_claude_runtime();
         let has_api_key = std::env::var("ANTHROPIC_API_KEY").is_ok();
-        let anthropic_models = if let Some(anthropic) = self.anthropic_provider() {
+        let active_named_anthropic_api_method = self
+            .custom_anthropic_messages_provider()
+            .map(|provider| provider.route_parts())
+            .map(|(_, api_method, _)| api_method);
+        let active_named_anthropic_models: HashSet<String> =
+            if active_named_anthropic_api_method.is_some() {
+                self.custom_anthropic_messages_provider()
+                    .map(|provider| provider.available_models_display().into_iter().collect())
+                    .unwrap_or_default()
+            } else {
+                HashSet::new()
+            };
+        let active_custom_openai_responses_api_method = self
+            .custom_openai_responses_provider()
+            .map(|provider| provider.route_parts().1);
+        let active_custom_openai_responses_models: HashSet<String> =
+            if active_custom_openai_responses_api_method.is_some() {
+                self.custom_openai_responses_provider()
+                    .map(|provider| provider.available_models_display().into_iter().collect())
+                    .unwrap_or_default()
+            } else {
+                HashSet::new()
+            };
+        let suppress_builtin_anthropic_routes = active_named_anthropic_api_method.is_some();
+        let suppress_builtin_openai_routes = active_custom_openai_responses_api_method.is_some();
+        let suppress_openrouter_routes_for_active_custom_profile = active_named_anthropic_api_method
+            .is_some()
+            || active_custom_openai_responses_api_method.is_some();
+        let suppress_unconfigured_builtin_routes = suppress_unconfigured_builtin_routes
+            || active_custom_openai_responses_api_method.is_some()
+            || active_named_anthropic_api_method.is_some();
+        let anthropic_models = if suppress_builtin_anthropic_routes {
+            Vec::new()
+        } else if let Some(anthropic) = self.anthropic_provider() {
             anthropic.available_models_for_switching()
         } else if let Some(claude) = self.claude_provider() {
             claude.available_models_for_switching()
         } else {
             known_anthropic_model_ids()
         };
-        let openai_models = if let Some(openai) = self.openai_provider() {
+        let openai_models = if suppress_builtin_openai_routes {
+            Vec::new()
+        } else if let Some(openai) = self.openai_provider() {
             openai.available_models_for_switching()
         } else {
             known_openai_model_ids()
@@ -1253,7 +1716,11 @@ impl Provider for MultiProvider {
                     cheapness: cheapness_for_route(&model, "Anthropic", "api-key"),
                 });
             }
-            if !has_oauth && !has_api_key {
+            if !has_oauth
+                && !has_api_key
+                && !suppress_unconfigured_builtin_routes
+                && !suppress_builtin_anthropic_routes
+            {
                 routes.push(ModelRoute {
                     model: model.to_string(),
                     provider: "Anthropic".to_string(),
@@ -1296,26 +1763,30 @@ impl Provider for MultiProvider {
                     String::new(),
                 ));
             }
-            if !openai_auth.openai_has_oauth && !openai_auth.openai_has_api_key {
+            if !openai_auth.openai_has_oauth
+                && !openai_auth.openai_has_api_key
+                && !suppress_unconfigured_builtin_routes
+            {
                 routes.push(build_openai_oauth_route(&model, false, detail));
             }
         }
 
-        let active_direct_openai_compatible_api_method = self
-            .openrouter_provider()
-            .and_then(|openrouter| openrouter.direct_openai_compatible_route_parts())
-            .map(|(_, api_method, _)| api_method);
         let cfg = crate::config::config();
         for (name, profile) in &cfg.providers {
             if active_direct_openai_compatible_api_method
                 .as_deref()
                 .is_some_and(|api_method| api_method.ends_with(&format!(":{}", name)))
+                || active_named_anthropic_api_method
+                    .as_deref()
+                    .is_some_and(|api_method| api_method.ends_with(&format!(":{}", name)))
+                || active_custom_openai_responses_api_method
+                    .as_deref()
+                    .is_some_and(|api_method| api_method.ends_with(&format!(":{}", name)))
             {
                 continue;
             }
             routes.extend(named_provider_static_routes(name, profile));
         }
-        let mut added_direct_openai_compatible_routes = false;
         for profile in crate::provider_catalog::openai_compatible_profiles()
             .iter()
             .copied()
@@ -1335,7 +1806,6 @@ impl Provider for MultiProvider {
             }
 
             let profile_routes = direct_openai_compatible_profile_routes(profile);
-            added_direct_openai_compatible_routes |= !profile_routes.is_empty();
             routes.extend(profile_routes);
         }
 
@@ -1383,6 +1853,10 @@ impl Provider for MultiProvider {
             }
         }
 
+        if let Some(anthropic) = self.anthropic_provider() {
+            routes.extend(anthropic.model_routes());
+        }
+
         // Cursor models
         {
             if let Some(cursor) = self.cursor_provider() {
@@ -1417,7 +1891,11 @@ impl Provider for MultiProvider {
         }
 
         // OpenRouter models (with per-provider endpoints)
-        let openrouter_provider = self.openrouter_provider();
+        let openrouter_provider = if suppress_openrouter_routes_for_active_custom_profile {
+            None
+        } else {
+            openrouter_provider_for_direct
+        };
         let has_openrouter = openrouter_provider.is_some();
         let has_openrouter_provider_features = openrouter_provider
             .as_ref()
@@ -1512,18 +1990,6 @@ impl Provider for MultiProvider {
             }
         }
 
-        if !has_openrouter && !added_direct_openai_compatible_routes {
-            // OpenRouter not configured - show a few popular models as unavailable
-            routes.push(ModelRoute {
-                model: "openrouter models".to_string(),
-                provider: "—".to_string(),
-                api_method: "openrouter".to_string(),
-                available: false,
-                detail: "OPENROUTER_API_KEY not set".to_string(),
-                cheapness: None,
-            });
-        }
-
         // Also add Claude/OpenAI models via openrouter as alternative routes
         if has_openrouter_provider_features {
             for model in known_anthropic_model_ids() {
@@ -1563,6 +2029,13 @@ impl Provider for MultiProvider {
             }
         }
 
+        if let Some(provider) = self.custom_openai_responses_provider() {
+            routes.extend(provider.model_routes());
+        }
+        if let Some(provider) = self.custom_anthropic_messages_provider() {
+            routes.extend(provider.model_routes());
+        }
+
         let total_ms = routes_started.elapsed().as_millis();
         if total_ms >= 250 || std::env::var("JCODE_LOG_MODEL_PICKER_TIMING").is_ok() {
             crate::logging::info(&format!(
@@ -1577,6 +2050,21 @@ impl Provider for MultiProvider {
             ));
         }
 
+        let routes = prefer_active_direct_openai_compatible_routes(
+            routes,
+            active_direct_openai_compatible_api_method.as_deref(),
+            &active_direct_openai_compatible_models,
+        );
+        let routes = prefer_active_direct_openai_compatible_routes(
+            routes,
+            active_custom_openai_responses_api_method.as_deref(),
+            &active_custom_openai_responses_models,
+        );
+        let routes = prefer_active_named_custom_provider_routes(
+            routes,
+            active_named_anthropic_api_method.as_deref(),
+            &active_named_anthropic_models,
+        );
         dedupe_model_routes(routes)
     }
 
@@ -1593,6 +2081,12 @@ impl Provider for MultiProvider {
         let openrouter = self.openrouter_provider();
         if let Some(openrouter) = openrouter {
             openrouter.prefetch_models().await?;
+        }
+        if let Some(provider) = self.custom_openai_responses_provider() {
+            provider.prefetch_models().await?;
+        }
+        if let Some(provider) = self.custom_anthropic_messages_provider() {
+            provider.prefetch_models().await?;
         }
         {
             let copilot = self
@@ -1646,6 +2140,12 @@ impl Provider for MultiProvider {
         if let Some(openai) = self.openai_provider() {
             openai.invalidate_credentials().await;
         }
+        if let Some(provider) = self.custom_openai_responses_provider() {
+            provider.invalidate_credentials().await;
+        }
+        if let Some(provider) = self.custom_anthropic_messages_provider() {
+            provider.invalidate_credentials().await;
+        }
     }
 
     fn handles_tools_internally(&self) -> bool {
@@ -1676,6 +2176,8 @@ impl Provider for MultiProvider {
                 .unwrap_or(false),
             ActiveProvider::Bedrock => false, // jcode executes Bedrock tool calls
             ActiveProvider::OpenRouter => false, // jcode executes tools
+            ActiveProvider::CustomOpenAiResponses => false,
+            ActiveProvider::CustomAnthropicMessages => false,
         }
     }
 
@@ -1691,6 +2193,12 @@ impl Provider for MultiProvider {
             ActiveProvider::OpenRouter => self
                 .openrouter_provider()
                 .and_then(|o| o.reasoning_effort()),
+            ActiveProvider::CustomOpenAiResponses => self
+                .custom_openai_responses_provider()
+                .and_then(|o| o.reasoning_effort()),
+            ActiveProvider::CustomAnthropicMessages => self
+                .custom_anthropic_messages_provider()
+                .and_then(|o| o.reasoning_effort()),
         }
     }
 
@@ -1704,8 +2212,16 @@ impl Provider for MultiProvider {
                 .openrouter_provider()
                 .ok_or_else(|| anyhow::anyhow!("OpenAI-compatible provider not available"))?
                 .set_reasoning_effort(effort),
+            ActiveProvider::CustomOpenAiResponses => self
+                .custom_openai_responses_provider()
+                .ok_or_else(|| anyhow::anyhow!("Custom OpenAI Responses provider not available"))?
+                .set_reasoning_effort(effort),
+            ActiveProvider::CustomAnthropicMessages => self
+                .custom_anthropic_messages_provider()
+                .ok_or_else(|| anyhow::anyhow!("Custom Anthropic Messages provider not available"))?
+                .set_reasoning_effort(effort),
             _ => Err(anyhow::anyhow!(
-                "Reasoning effort is only supported for OpenAI models"
+                "Reasoning effort is only supported for OpenAI and Anthropic Messages models"
             )),
         }
     }
@@ -1720,6 +2236,14 @@ impl Provider for MultiProvider {
                 .openrouter_provider()
                 .map(|o| o.available_efforts())
                 .unwrap_or_default(),
+            ActiveProvider::CustomOpenAiResponses => self
+                .custom_openai_responses_provider()
+                .map(|o| o.available_efforts())
+                .unwrap_or_default(),
+            ActiveProvider::CustomAnthropicMessages => self
+                .custom_anthropic_messages_provider()
+                .map(|o| o.available_efforts())
+                .unwrap_or_default(),
             ActiveProvider::Copilot => vec![],
             ActiveProvider::Antigravity => vec![],
             ActiveProvider::Gemini => vec![],
@@ -1731,6 +2255,10 @@ impl Provider for MultiProvider {
     fn service_tier(&self) -> Option<String> {
         match self.active_provider() {
             ActiveProvider::OpenAI => self.openai_provider().and_then(|o| o.service_tier()),
+            ActiveProvider::OpenRouter => self.openrouter_provider().and_then(|o| o.service_tier()),
+            ActiveProvider::CustomOpenAiResponses => self
+                .custom_openai_responses_provider()
+                .and_then(|o| o.service_tier()),
             _ => None,
         }
     }
@@ -1740,6 +2268,14 @@ impl Provider for MultiProvider {
             ActiveProvider::OpenAI => self
                 .openai_provider()
                 .ok_or_else(|| anyhow::anyhow!("OpenAI provider not available"))?
+                .set_service_tier(service_tier),
+            ActiveProvider::OpenRouter => self
+                .openrouter_provider()
+                .ok_or_else(|| anyhow::anyhow!("OpenAI-compatible provider not available"))?
+                .set_service_tier(service_tier),
+            ActiveProvider::CustomOpenAiResponses => self
+                .custom_openai_responses_provider()
+                .ok_or_else(|| anyhow::anyhow!("Custom OpenAI Responses provider not available"))?
                 .set_service_tier(service_tier),
             _ => Err(anyhow::anyhow!(
                 "Service tier switching is only supported for OpenAI models"
@@ -1753,6 +2289,14 @@ impl Provider for MultiProvider {
                 .openai_provider()
                 .map(|o| o.available_service_tiers())
                 .unwrap_or_default(),
+            ActiveProvider::OpenRouter => self
+                .openrouter_provider()
+                .map(|o| o.available_service_tiers())
+                .unwrap_or_default(),
+            ActiveProvider::CustomOpenAiResponses => self
+                .custom_openai_responses_provider()
+                .map(|o| o.available_service_tiers())
+                .unwrap_or_default(),
             _ => vec![],
         }
     }
@@ -1762,6 +2306,12 @@ impl Provider for MultiProvider {
             ActiveProvider::OpenAI => self
                 .openai_provider()
                 .and_then(|o| o.native_compaction_mode()),
+            ActiveProvider::OpenRouter => self
+                .openrouter_provider()
+                .and_then(|o| o.native_compaction_mode()),
+            ActiveProvider::CustomOpenAiResponses => self
+                .custom_openai_responses_provider()
+                .and_then(|o| o.native_compaction_mode()),
             _ => None,
         }
     }
@@ -1770,6 +2320,12 @@ impl Provider for MultiProvider {
         match self.active_provider() {
             ActiveProvider::OpenAI => self
                 .openai_provider()
+                .and_then(|o| o.native_compaction_threshold_tokens()),
+            ActiveProvider::OpenRouter => self
+                .openrouter_provider()
+                .and_then(|o| o.native_compaction_threshold_tokens()),
+            ActiveProvider::CustomOpenAiResponses => self
+                .custom_openai_responses_provider()
                 .and_then(|o| o.native_compaction_threshold_tokens()),
             _ => None,
         }
@@ -1845,6 +2401,14 @@ impl Provider for MultiProvider {
                 .openrouter_provider()
                 .map(|o| o.supports_compaction())
                 .unwrap_or(false),
+            ActiveProvider::CustomOpenAiResponses => self
+                .custom_openai_responses_provider()
+                .map(|o| o.supports_compaction())
+                .unwrap_or(false),
+            ActiveProvider::CustomAnthropicMessages => self
+                .custom_anthropic_messages_provider()
+                .map(|o| o.supports_compaction())
+                .unwrap_or(false),
         }
     }
 
@@ -1882,6 +2446,14 @@ impl Provider for MultiProvider {
             ActiveProvider::Bedrock => false,
             ActiveProvider::OpenRouter => self
                 .openrouter_provider()
+                .map(|o| o.uses_jcode_compaction())
+                .unwrap_or(false),
+            ActiveProvider::CustomOpenAiResponses => self
+                .custom_openai_responses_provider()
+                .map(|o| o.uses_jcode_compaction())
+                .unwrap_or(false),
+            ActiveProvider::CustomAnthropicMessages => self
+                .custom_anthropic_messages_provider()
                 .map(|o| o.uses_jcode_compaction())
                 .unwrap_or(false),
         }
@@ -1990,6 +2562,12 @@ impl Provider for MultiProvider {
                     Err(anyhow::anyhow!("OpenRouter provider unavailable"))
                 }
             }
+            ActiveProvider::CustomOpenAiResponses => Err(anyhow::anyhow!(
+                "Custom OpenAI Responses uses provider-managed context_management and does not expose an explicit native compact call"
+            )),
+            ActiveProvider::CustomAnthropicMessages => Err(anyhow::anyhow!(
+                "Custom Anthropic Messages does not support native compaction"
+            )),
         }
     }
 
@@ -2055,6 +2633,14 @@ impl Provider for MultiProvider {
                 .openrouter_provider()
                 .map(|o| o.context_window())
                 .unwrap_or(DEFAULT_CONTEXT_LIMIT),
+            ActiveProvider::CustomOpenAiResponses => self
+                .custom_openai_responses_provider()
+                .map(|o| o.context_window())
+                .unwrap_or(DEFAULT_CONTEXT_LIMIT),
+            ActiveProvider::CustomAnthropicMessages => self
+                .custom_anthropic_messages_provider()
+                .map(|o| o.context_window())
+                .unwrap_or(DEFAULT_CONTEXT_LIMIT),
         }
     }
 
@@ -2111,16 +2697,54 @@ impl Provider for MultiProvider {
         } else {
             None
         };
-        let openrouter = if self
-            .openrouter
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .is_some()
-        {
+        let openrouter = self.openrouter_provider().and_then(|existing| {
+            if let Some((_provider, api_method, _detail)) =
+                existing.direct_openai_compatible_route_parts()
+            {
+                let profile_name = api_method.rsplit_once(':').map(|(_, profile)| profile);
+                let cfg = crate::config::config();
+                if let Some(profile_name) = profile_name
+                    && let Some(profile) = cfg.providers.get(profile_name)
+                {
+                    return openrouter::OpenRouterProvider::new_named_openai_compatible(
+                        profile_name,
+                        profile,
+                    )
+                    .ok()
+                    .map(Arc::new);
+                }
+            }
+
             openrouter::OpenRouterProvider::new().ok().map(Arc::new)
-        } else {
-            None
-        };
+        });
+        let custom_openai_responses =
+            self.custom_openai_responses_provider()
+                .and_then(|existing| {
+                    let (_provider, api_method, _detail) = existing.route_parts();
+                    let profile_name = api_method.rsplit_once(':').map(|(_, profile)| profile)?;
+                    let cfg = crate::config::config();
+                    let profile = cfg.providers.get(profile_name)?;
+                    custom_openai_responses::CustomOpenAiResponsesApiProvider::new_named(
+                        profile_name,
+                        profile,
+                    )
+                    .ok()
+                    .map(Arc::new)
+                });
+        let custom_anthropic_messages =
+            self.custom_anthropic_messages_provider()
+                .and_then(|existing| {
+                    let (_provider, api_method, _detail) = existing.route_parts();
+                    let profile_name = api_method.rsplit_once(':').map(|(_, profile)| profile)?;
+                    let cfg = crate::config::config();
+                    let profile = cfg.providers.get(profile_name)?;
+                    custom_anthropic_messages::CustomAnthropicMessagesProvider::new_named(
+                        profile_name,
+                        profile,
+                    )
+                    .ok()
+                    .map(Arc::new)
+                });
 
         let provider = Self {
             claude: RwLock::new(claude),
@@ -2132,6 +2756,8 @@ impl Provider for MultiProvider {
             cursor: RwLock::new(cursor_provider),
             bedrock: RwLock::new(bedrock_provider),
             openrouter: RwLock::new(openrouter),
+            custom_openai_responses: RwLock::new(custom_openai_responses),
+            custom_anthropic_messages: RwLock::new(custom_anthropic_messages),
             active: RwLock::new(active),
             use_claude_cli: self.use_claude_cli,
             startup_notices: RwLock::new(Vec::new()),
@@ -2140,7 +2766,21 @@ impl Provider for MultiProvider {
 
         provider.spawn_anthropic_catalog_refresh_if_needed();
         provider.spawn_openai_catalog_refresh_if_needed();
-        if matches!(active, ActiveProvider::Copilot) {
+        if matches!(
+            active,
+            ActiveProvider::CustomOpenAiResponses | ActiveProvider::CustomAnthropicMessages
+        ) && std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_some()
+        {
+            if let Ok(profile_name) = std::env::var("JCODE_NAMED_PROVIDER_PROFILE") {
+                let _ = provider.set_model(&format!("{}:{}", profile_name, current_model));
+            } else {
+                let _ = provider.set_model(&current_model);
+            }
+        } else if matches!(active, ActiveProvider::Claude)
+            && std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_some()
+        {
+            let _ = provider.set_model(&current_model);
+        } else if matches!(active, ActiveProvider::Copilot) {
             let _ = provider.set_model(&format!("copilot:{}", current_model));
         } else if matches!(active, ActiveProvider::Antigravity) {
             let _ = provider.set_model(&format!("antigravity:{}", current_model));
@@ -2172,6 +2812,8 @@ impl Provider for MultiProvider {
             ActiveProvider::Cursor => None,
             ActiveProvider::Bedrock => None,
             ActiveProvider::OpenRouter => None,
+            ActiveProvider::CustomOpenAiResponses => None,
+            ActiveProvider::CustomAnthropicMessages => None,
         }
     }
 

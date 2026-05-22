@@ -13,7 +13,25 @@ impl ConfigProviderSelection {
     pub(crate) fn active_provider(&self) -> ActiveProvider {
         match self {
             Self::BuiltIn(provider) => *provider,
-            Self::OpenAiCompatibleProfile(_) | Self::NamedProfile(_) => ActiveProvider::OpenRouter,
+            Self::OpenAiCompatibleProfile(_) => ActiveProvider::OpenRouter,
+            Self::NamedProfile(profile) => {
+                let cfg = crate::config::config();
+                cfg.providers
+                    .get(profile)
+                    .map(|profile| match profile.provider_type {
+                        crate::config::NamedProviderType::AnthropicMessagesApi => {
+                            ActiveProvider::CustomAnthropicMessages
+                        }
+                        crate::config::NamedProviderType::OpenAiResponsesApi => {
+                            ActiveProvider::CustomOpenAiResponses
+                        }
+                        crate::config::NamedProviderType::OpenAiCompatible
+                        | crate::config::NamedProviderType::OpenRouter => {
+                            ActiveProvider::OpenRouter
+                        }
+                    })
+                    .unwrap_or(ActiveProvider::OpenRouter)
+            }
         }
     }
 
@@ -116,6 +134,12 @@ impl MultiProvider {
                 return Some(profile_id);
             }
         }
+        if let Some(("anthropic-messages-api", profile_id)) = api_method.split_once(':') {
+            let profile_id = profile_id.trim();
+            if !profile_id.is_empty() {
+                return Some(profile_id);
+            }
+        }
 
         if api_method == "openai-compatible" {
             return crate::provider_catalog::openai_compatible_profile_id_for_display_name(
@@ -167,7 +191,8 @@ impl MultiProvider {
             "openrouter" => Some("openrouter".to_string()),
             method
                 if method.starts_with("openai-compatible")
-                    || method.starts_with("openai-responses-api") =>
+                    || method.starts_with("openai-responses-api")
+                    || method.starts_with("anthropic-messages-api") =>
             {
                 profile_id.map(ToOwned::to_owned)
             }
@@ -269,6 +294,14 @@ mod tests {
         );
         assert_eq!(profile.model_spec, "moonshot-v1-8k");
         assert_eq!(profile.provider_key.as_deref(), Some("kimi"));
+
+        let messages_profile = MultiProvider::default_model_selection_from_route(
+            "gemini-3.5-flash",
+            "anthropic-messages-api:ccsa",
+            "ccsa",
+        );
+        assert_eq!(messages_profile.model_spec, "gemini-3.5-flash");
+        assert_eq!(messages_profile.provider_key.as_deref(), Some("ccsa"));
 
         let openrouter = MultiProvider::default_model_selection_from_route(
             "claude-sonnet-4-5",

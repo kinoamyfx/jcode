@@ -205,6 +205,79 @@ async fn test_force_compact_applies_summary() {
     }
 }
 
+#[tokio::test]
+async fn test_force_compact_applies_summary_in_semantic_mode() {
+    let mut manager = CompactionManager::new().with_budget(1_000);
+    manager.set_mode(crate::config::CompactionMode::Semantic);
+    let mut messages = Vec::new();
+    for i in 0..30 {
+        messages.push(make_text_message(
+            Role::User,
+            &format!("Semantic turn {} {}", i, "x".repeat(120)),
+        ));
+        manager.notify_message_added();
+    }
+    manager.update_observed_input_tokens(500);
+
+    let provider: Arc<dyn Provider> = Arc::new(MockSummaryProvider);
+    manager
+        .force_compact_with(&messages, provider)
+        .expect("manual compaction should start while semantic mode is active");
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut event = None;
+    while Instant::now() < deadline {
+        if let Some(done) = manager.poll_compaction_event_with(&messages) {
+            event = Some(done);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let event = event.expect("semantic-mode manual compaction should apply a summary");
+    assert_eq!(event.trigger, "manual");
+    assert_eq!(manager.mode(), crate::config::CompactionMode::Semantic);
+    assert!(manager.stats_with(&messages).has_summary);
+    assert!(
+        manager.compacted_count > 0,
+        "semantic-mode manual compact should advance compacted_count"
+    );
+}
+
+#[tokio::test]
+async fn test_semantic_mode_falls_back_to_proactive_trigger_without_embedding_snapshots() {
+    let mut manager = CompactionManager::new().with_budget(10_000);
+    manager.set_mode(crate::config::CompactionMode::Semantic);
+    let mut messages = Vec::new();
+    for i in 0..30 {
+        messages.push(make_text_message(
+            Role::User,
+            &format!("semantic fallback turn {}", i),
+        ));
+        manager.notify_message_added();
+    }
+
+    for tokens in [4100, 4350, 4600, 4850, 5100, 5350, 5600, 5850, 6100, 6350] {
+        manager.push_token_snapshot(tokens);
+    }
+    manager.update_observed_input_tokens(6350);
+
+    let provider: Arc<dyn Provider> = Arc::new(MockSummaryProvider);
+    let action = manager.ensure_context_fits(&messages, provider);
+
+    assert_eq!(
+        action,
+        CompactionAction::BackgroundStarted {
+            trigger: "semantic".to_string()
+        },
+        "semantic mode should still auto-compact through proactive fallback before embeddings are available"
+    );
+    assert!(
+        manager.is_compacting(),
+        "semantic fallback should start background compaction"
+    );
+}
+
 // ── ensure_context_fits tests ──────────────────────────────
 
 #[tokio::test]

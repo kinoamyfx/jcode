@@ -1,4 +1,8 @@
 use super::*;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::mpsc;
+use std::time::Duration;
 
 #[test]
 fn test_parse_sse_event() {
@@ -33,6 +37,290 @@ fn test_oauth_beta_headers_require_explicit_1m_suffix() {
     assert_eq!(
         oauth_beta_headers("claude-opus-4-6[1m]"),
         OAUTH_BETA_HEADERS_1M
+    );
+}
+
+fn spawn_single_response_messages_server() -> (String, mpsc::Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake provider server");
+    let addr = listener.local_addr().expect("fake provider addr");
+    let (request_tx, request_rx) = mpsc::channel();
+
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept fake provider request");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("set read timeout");
+        let mut request = vec![0u8; 16384];
+        let n = stream.read(&mut request).unwrap_or(0);
+        let request = String::from_utf8_lossy(&request[..n]).into_owned();
+        let _ = request_tx.send(request);
+
+        let body = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5}}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n";
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream
+            .write_all(response.as_bytes())
+            .expect("write fake provider response");
+    });
+
+    (format!("http://{addr}/v1"), request_rx)
+}
+
+fn spawn_error_response_messages_server(
+    status: &str,
+    body: &'static str,
+) -> (String, mpsc::Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake provider server");
+    let addr = listener.local_addr().expect("fake provider addr");
+    let (request_tx, request_rx) = mpsc::channel();
+    let status = status.to_string();
+
+    std::thread::spawn(move || {
+        for _ in 0..3 {
+            let (mut stream, _) = listener.accept().expect("accept fake provider request");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("set read timeout");
+            let mut request = vec![0u8; 16384];
+            let n = stream.read(&mut request).unwrap_or(0);
+            let request = String::from_utf8_lossy(&request[..n]).into_owned();
+            let _ = request_tx.send(request);
+
+            let response = format!(
+                "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                status,
+                body.len(),
+                body
+            );
+            stream
+                .write_all(response.as_bytes())
+                .expect("write fake provider response");
+        }
+    });
+
+    (format!("http://{addr}/v1"), request_rx)
+}
+
+fn single_user_text_message(text: &str) -> Vec<Message> {
+    vec![Message {
+        role: Role::User,
+        content: vec![ContentBlock::Text {
+            text: text.to_string(),
+            cache_control: None,
+        }],
+        timestamp: None,
+        tool_duration_ms: None,
+    }]
+}
+
+#[test]
+fn custom_anthropic_messages_provider_posts_to_messages_endpoint() {
+    let _lock = crate::storage::lock_test_env();
+    let (api_base, request_rx) = spawn_single_response_messages_server();
+    let config = crate::config::NamedProviderConfig {
+        provider_type: crate::config::NamedProviderType::AnthropicMessagesApi,
+        base_url: api_base,
+        auth: crate::config::NamedProviderAuth::Header,
+        auth_header: Some("x-api-key".to_string()),
+        api_key: Some("sk-anthropic".to_string()),
+        default_model: Some("claude-sonnet-4-6".to_string()),
+        models: vec![crate::config::NamedProviderModelConfig {
+            id: "claude-sonnet-4-6".to_string(),
+            context_window: Some(200_000),
+            input: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    let provider =
+        crate::provider::custom_anthropic_messages::CustomAnthropicMessagesProvider::new_named(
+            "claude-gateway",
+            &config,
+        )
+        .expect("provider");
+
+    let routes = provider.model_routes();
+    assert!(routes.iter().any(|route| {
+        route.model == "claude-sonnet-4-6"
+            && route.provider == "claude-gateway"
+            && route.api_method == "anthropic-messages-api:claude-gateway"
+            && route.available
+    }));
+    assert_eq!(provider.context_window(), 200_000);
+    assert!(provider.supports_image_input());
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let (text, saw_end) = rt.block_on(async {
+        let mut stream = provider
+            .complete(&single_user_text_message("hello"), &[], "system", None)
+            .await
+            .expect("fake messages request should start");
+        let mut text = String::new();
+        let mut saw_end = false;
+        while let Some(event) = stream.next().await {
+            match event.expect("stream event should parse") {
+                StreamEvent::TextDelta(delta) => text.push_str(&delta),
+                StreamEvent::MessageEnd { .. } => saw_end = true,
+                _ => {}
+            }
+        }
+        (text, saw_end)
+    });
+
+    assert_eq!(text, "hi");
+    assert!(saw_end);
+    let request = request_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("capture fake provider request");
+    assert!(
+        request.starts_with("POST /v1/messages "),
+        "unexpected messages request: {request}"
+    );
+    assert!(
+        request.contains(r#""model":"claude-sonnet-4-6""#),
+        "request should contain model: {request}"
+    );
+    assert!(
+        request.contains(r#""system":[{"type":"text","text":"system""#),
+        "request should contain system blocks: {request}"
+    );
+    assert!(
+        request
+            .to_ascii_lowercase()
+            .contains("x-api-key: sk-anthropic"),
+        "request should include API key auth header: {request}"
+    );
+    assert!(
+        request.contains("anthropic-version: 2023-06-01"),
+        "request should include Anthropic version header: {request}"
+    );
+}
+
+#[test]
+fn custom_anthropic_messages_provider_summarizes_http_html_error() {
+    let _lock = crate::storage::lock_test_env();
+    let (api_base, request_rx) = spawn_error_response_messages_server(
+        "502 Bad Gateway",
+        r#"{"error":{"message":"<!DOCTYPE html><html><head><title>Bad gateway</title></head><body><h1>Bad gateway</h1><p>Error code: 502</p><p>Ray ID: abc123</p><span>sub2api.funopc.dev</span><footer>cloudflare</footer></body></html>","type":"upstream_error"}}"#,
+    );
+    let config = crate::config::NamedProviderConfig {
+        provider_type: crate::config::NamedProviderType::AnthropicMessagesApi,
+        base_url: api_base,
+        auth: crate::config::NamedProviderAuth::None,
+        default_model: Some("gemini-3.5-flash".to_string()),
+        models: vec![crate::config::NamedProviderModelConfig {
+            id: "gemini-3.5-flash".to_string(),
+            context_window: Some(800_000),
+            input: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    let provider =
+        crate::provider::custom_anthropic_messages::CustomAnthropicMessagesProvider::new_named(
+            "ccsa", &config,
+        )
+        .expect("provider");
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let error = rt.block_on(async {
+        let mut stream = provider
+            .complete(&single_user_text_message("hello"), &[], "system", None)
+            .await
+            .expect("fake messages request should start");
+        while let Some(event) = stream.next().await {
+            if let Err(err) = event {
+                return err.to_string();
+            }
+        }
+        panic!("HTTP 502 should produce a stream error");
+    });
+
+    assert!(
+        error.contains("status: 502 Bad Gateway"),
+        "unexpected error: {error}"
+    );
+    assert!(
+        error.contains("upstream_error: upstream returned HTML error page"),
+        "unexpected error: {error}"
+    );
+    assert!(
+        error.contains("Cloudflare 502 Bad Gateway"),
+        "unexpected error: {error}"
+    );
+    assert!(
+        error.contains("host sub2api.funopc.dev"),
+        "unexpected error: {error}"
+    );
+    assert!(!error.contains("<!DOCTYPE"), "unexpected error: {error}");
+    assert!(!error.contains("<html"), "unexpected error: {error}");
+    let request = request_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("capture fake provider request");
+    assert!(
+        request.starts_with("POST /v1/messages "),
+        "unexpected messages request: {request}"
+    );
+}
+
+#[test]
+fn custom_anthropic_messages_provider_sends_native_effort() {
+    let _lock = crate::storage::lock_test_env();
+    let (api_base, request_rx) = spawn_single_response_messages_server();
+    let config = crate::config::NamedProviderConfig {
+        provider_type: crate::config::NamedProviderType::AnthropicMessagesApi,
+        base_url: api_base,
+        auth: crate::config::NamedProviderAuth::None,
+        default_model: Some("claude-opus-4-6".to_string()),
+        models: vec![crate::config::NamedProviderModelConfig {
+            id: "claude-opus-4-6".to_string(),
+            context_window: Some(800_000),
+            input: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    let provider =
+        crate::provider::custom_anthropic_messages::CustomAnthropicMessagesProvider::new_named(
+            "ccsa", &config,
+        )
+        .expect("provider");
+
+    assert_eq!(
+        provider.available_efforts(),
+        vec!["none", "low", "medium", "high", "xhigh"]
+    );
+    provider
+        .set_reasoning_effort("xhigh")
+        .expect("custom Anthropic Messages provider should accept effort");
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("xhigh"));
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        let mut stream = provider
+            .complete(&single_user_text_message("hello"), &[], "system", None)
+            .await
+            .expect("fake messages request should start");
+        while let Some(event) = stream.next().await {
+            event.expect("stream event should parse");
+        }
+    });
+
+    let request = request_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("capture fake provider request");
+    assert!(
+        request.contains(r#""output_config":{"effort":"xhigh"}"#),
+        "request should include Anthropic output_config effort: {request}"
     );
 }
 

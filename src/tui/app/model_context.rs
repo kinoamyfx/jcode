@@ -247,11 +247,11 @@ impl App {
 
     pub(super) fn update_context_limit_for_model(&mut self, model: &str) {
         let limit = if self.is_remote {
-            crate::provider::context_limit_for_model_with_provider(
-                model,
-                self.remote_provider_name.as_deref(),
-            )
-            .unwrap_or(self.provider.context_window())
+            let provider_hint = self
+                .remote_provider_hint_for_model(Some(model))
+                .or_else(|| self.remote_provider_name.clone());
+            crate::provider::context_limit_for_model_with_provider(model, provider_hint.as_deref())
+                .unwrap_or(self.provider.context_window())
         } else {
             self.provider.context_window()
         };
@@ -279,7 +279,8 @@ impl App {
         let cache_read = cache_read_input_tokens.unwrap_or(0);
         let cache_creation = cache_creation_input_tokens.unwrap_or(0);
         let provider_name = if self.is_remote {
-            self.remote_provider_name.clone().unwrap_or_default()
+            self.remote_provider_hint_for_model(self.effective_remote_provider_model().as_deref())
+                .unwrap_or_default()
         } else {
             self.provider.name().to_string()
         }

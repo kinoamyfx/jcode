@@ -731,6 +731,13 @@ impl Provider for OpenRouterProvider {
     }
 
     fn reasoning_effort(&self) -> Option<String> {
+        if self.supports_openai_responses_controls() {
+            return self
+                .reasoning_effort
+                .try_read()
+                .ok()
+                .and_then(|effort| effort.clone());
+        }
         if !Self::profile_supports_reasoning_effort(self.profile_id.as_deref()) {
             return None;
         }
@@ -741,6 +748,14 @@ impl Provider for OpenRouterProvider {
     }
 
     fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
+        if self.supports_openai_responses_controls() {
+            let normalized = Self::openai_responses_normalize_reasoning_effort(effort);
+            let mut current = self.reasoning_effort.try_write().map_err(|_| {
+                anyhow::anyhow!("Cannot change reasoning effort while a request is in progress")
+            })?;
+            *current = normalized;
+            return Ok(());
+        }
         if !Self::profile_supports_reasoning_effort(self.profile_id.as_deref()) {
             anyhow::bail!(
                 "Reasoning effort is only supported for DeepSeek direct profiles on OpenAI-compatible providers"
@@ -755,11 +770,60 @@ impl Provider for OpenRouterProvider {
     }
 
     fn available_efforts(&self) -> Vec<&'static str> {
+        if self.supports_openai_responses_controls() {
+            return vec!["none", "low", "medium", "high", "xhigh"];
+        }
         if Self::profile_supports_reasoning_effort(self.profile_id.as_deref()) {
             vec!["none", "low", "medium", "high", "max"]
         } else {
             vec![]
         }
+    }
+
+    fn service_tier(&self) -> Option<String> {
+        if self.supports_openai_responses_controls() {
+            return self
+                .service_tier
+                .try_read()
+                .ok()
+                .and_then(|tier| tier.clone());
+        }
+        None
+    }
+
+    fn set_service_tier(&self, service_tier: &str) -> Result<()> {
+        if !self.supports_openai_responses_controls() {
+            anyhow::bail!(
+                "Service tier switching is only supported for OpenAI Responses API profiles"
+            );
+        }
+        let normalized = Self::openai_responses_normalize_service_tier(service_tier)?;
+        let mut current = self.service_tier.try_write().map_err(|_| {
+            anyhow::anyhow!("Cannot change service tier while a request is in progress")
+        })?;
+        *current = normalized;
+        Ok(())
+    }
+
+    fn available_service_tiers(&self) -> Vec<&'static str> {
+        if self.supports_openai_responses_controls() {
+            vec!["priority", "flex"]
+        } else {
+            vec![]
+        }
+    }
+
+    fn native_compaction_mode(&self) -> Option<String> {
+        self.supports_openai_responses_controls().then(|| {
+            Self::openai_responses_native_compaction_mode()
+                .as_str()
+                .to_string()
+        })
+    }
+
+    fn native_compaction_threshold_tokens(&self) -> Option<usize> {
+        self.supports_openai_responses_controls()
+            .then(Self::openai_responses_native_compaction_threshold_tokens)
     }
 
     fn available_models(&self) -> Vec<&'static str> {
@@ -968,6 +1032,10 @@ impl Provider for OpenRouterProvider {
         true
     }
 
+    fn uses_jcode_compaction(&self) -> bool {
+        !self.supports_openai_responses_controls()
+    }
+
     fn preferred_provider(&self) -> Option<String> {
         self.preferred_provider()
     }
@@ -1004,6 +1072,7 @@ impl Provider for OpenRouterProvider {
                 self.model.try_read().map(|m| m.clone()).unwrap_or_default(),
             )),
             reasoning_effort: Arc::new(RwLock::new(self.reasoning_effort())),
+            service_tier: Arc::new(RwLock::new(self.service_tier())),
             api_base: self.api_base.clone(),
             auth: self.auth.clone(),
             supports_provider_features: self.supports_provider_features,

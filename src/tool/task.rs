@@ -42,6 +42,56 @@ impl SubagentTool {
             .unwrap_or(provider_model)
             .to_string()
     }
+
+    fn provider_key_for_model(model: &str) -> Option<String> {
+        let cfg = crate::config::config();
+        let model = model.trim();
+        if model.is_empty() {
+            return None;
+        }
+        if let Some((prefix, rest)) = model.split_once(':') {
+            let prefix = prefix.trim();
+            if !rest.trim().is_empty()
+                && (crate::provider::provider_from_model_key(prefix).is_some()
+                    || crate::provider_catalog::resolve_openai_compatible_profile_selection(prefix)
+                        .is_some()
+                    || cfg.providers.contains_key(prefix))
+            {
+                return Some(prefix.to_string());
+            }
+        }
+        if let Some(default_provider) = cfg
+            .provider
+            .default_provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|provider| !provider.is_empty())
+            && named_provider_supports_model(default_provider, model, &cfg)
+        {
+            return Some(default_provider.to_string());
+        }
+        crate::provider::provider_for_model(model).map(str::to_string)
+    }
+}
+
+fn named_provider_supports_model(
+    provider_key: &str,
+    model: &str,
+    cfg: &crate::config::Config,
+) -> bool {
+    let Some(profile) = cfg.providers.get(provider_key) else {
+        return false;
+    };
+    let default_matches = profile
+        .default_model
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|default| default == model);
+    let listed = profile
+        .models
+        .iter()
+        .any(|candidate| candidate.id.trim() == model);
+    default_matches || listed || (profile.default_model.is_none() && profile.models.is_empty())
 }
 
 #[derive(Deserialize)]
@@ -146,6 +196,7 @@ impl Tool for SubagentTool {
             &provider_model,
         );
         session.model = Some(resolved_model.clone());
+        session.provider_key = Self::provider_key_for_model(&resolved_model);
 
         if let Some(ref working_dir) = ctx.working_dir {
             session.working_dir = Some(working_dir.display().to_string());
@@ -369,6 +420,15 @@ mod tests {
         subagent_display_title,
     };
     use crate::protocol::HistoryMessage;
+    use std::ffi::OsString;
+
+    fn restore_env_var(name: &str, value: Option<OsString>) {
+        if let Some(value) = value {
+            crate::env::set_var(name, value);
+        } else {
+            crate::env::remove_var(name);
+        }
+    }
 
     #[test]
     fn subagent_display_title_includes_type_and_model() {
@@ -416,6 +476,55 @@ mod tests {
             super::SubagentTool::resolve_model(None, None, None, "provider"),
             configured_or_provider
         );
+    }
+
+    #[test]
+    fn provider_key_for_model_prefers_config_default_when_it_supports_model() {
+        let _guard = crate::storage::lock_test_env();
+        let temp_home = tempfile::TempDir::new().expect("temp home");
+        let prev_home = std::env::var_os("JCODE_HOME");
+        crate::env::set_var("JCODE_HOME", temp_home.path());
+        let config_path = crate::config::Config::path().expect("config path");
+        std::fs::create_dir_all(config_path.parent().expect("config parent"))
+            .expect("create config parent");
+        std::fs::write(
+            &config_path,
+            r#"
+            [provider]
+            default_provider = "ccs"
+            default_model = "gpt-5.5"
+
+            [providers.ccs]
+            type = "openai-responses-api"
+            base_url = "http://127.0.0.1:5000/v1"
+            auth = "none"
+            default_model = "gpt-5.5"
+            requires_api_key = false
+
+            [[providers.ccs.models]]
+            id = "gpt-5.5"
+
+            [providers.ccsa]
+            type = "anthropic-messages-api"
+            base_url = "http://127.0.0.1:5000/v1"
+            auth = "none"
+            default_model = "claude-opus-4-6"
+            requires_api_key = false
+
+            [[providers.ccsa.models]]
+            id = "claude-opus-4-6"
+            "#,
+        )
+        .expect("write config");
+        crate::config::Config::invalidate_cache();
+
+        assert_eq!(
+            super::SubagentTool::provider_key_for_model("gpt-5.5").as_deref(),
+            Some("ccs")
+        );
+
+        crate::config::Config::invalidate_cache();
+        restore_env_var("JCODE_HOME", prev_home);
     }
 
     #[test]

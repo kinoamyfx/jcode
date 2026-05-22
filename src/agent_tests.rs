@@ -5,6 +5,7 @@ use crate::provider::{EventStream, Provider};
 use crate::tool::Registry;
 use crate::tool::ToolOutput;
 use async_trait::async_trait;
+use std::ffi::OsString;
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
@@ -90,6 +91,14 @@ impl Provider for NativeAutoCompactionProvider {
 
     async fn complete_simple(&self, _prompt: &str, _system: &str) -> Result<String> {
         Ok("manual summary from native-auto provider".to_string())
+    }
+}
+
+fn restore_env_var(key: &str, previous: Option<OsString>) {
+    if let Some(previous) = previous {
+        crate::env::set_var(key, previous);
+    } else {
+        crate::env::remove_var(key);
     }
 }
 
@@ -557,6 +566,170 @@ async fn restore_session_resets_runtime_interrupt_and_queue_state() {
     assert_eq!(agent.last_usage.input_tokens, 0);
     assert_eq!(agent.last_usage.output_tokens, 0);
     assert!(agent.locked_tools.is_none());
+}
+
+#[tokio::test]
+async fn new_with_session_restores_named_responses_provider_key_for_bare_model() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_profile = std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE");
+    let prev_profile_active = std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE");
+    let prev_profile_name = std::env::var_os("JCODE_PROVIDER_PROFILE_NAME");
+    let prev_api_base = std::env::var_os("JCODE_OPENROUTER_API_BASE");
+    let prev_no_auth = std::env::var_os("JCODE_OPENROUTER_ALLOW_NO_AUTH");
+    let prev_protocol = std::env::var_os("JCODE_OPENAI_COMPAT_PROTOCOL");
+    crate::env::set_var("JCODE_HOME", temp.path());
+    crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
+    crate::env::remove_var("JCODE_PROVIDER_PROFILE_ACTIVE");
+    crate::env::remove_var("JCODE_PROVIDER_PROFILE_NAME");
+    crate::env::remove_var("JCODE_OPENROUTER_API_BASE");
+    crate::env::remove_var("JCODE_OPENROUTER_ALLOW_NO_AUTH");
+    crate::env::remove_var("JCODE_OPENAI_COMPAT_PROTOCOL");
+
+    let config_path = crate::config::Config::path().expect("config path");
+    std::fs::create_dir_all(config_path.parent().expect("config parent"))
+        .expect("create config parent");
+    std::fs::write(
+        &config_path,
+        r#"
+        [provider]
+        default_provider = "ccs"
+        default_model = "gpt-5.5"
+
+        [providers.ccs]
+        type = "openai-responses-api"
+        base_url = "http://127.0.0.1:5000/v1"
+        auth = "none"
+        default_model = "gpt-5.5"
+        requires_api_key = false
+
+        [[providers.ccs.models]]
+        id = "gpt-5.5"
+        "#,
+    )
+    .expect("write config");
+    crate::config::Config::invalidate_cache();
+
+    let provider: Arc<dyn Provider> = Arc::new(crate::provider::MultiProvider::new());
+    let registry = Registry::empty();
+    let mut session = crate::session::Session::create_with_id(
+        "session_restore_ccs_responses_model".to_string(),
+        None,
+        None,
+    );
+    session.model = Some("gpt-5.5".to_string());
+    session.provider_key = Some("ccs".to_string());
+
+    let agent = Agent::new_with_session(provider, registry, session, None);
+
+    assert_eq!(agent.provider_name(), "ccs");
+    assert_eq!(agent.provider_model(), "gpt-5.5");
+    assert_eq!(agent.session_provider_key().as_deref(), Some("ccs"));
+    let routes = agent.model_routes();
+    assert!(
+        routes.iter().any(|route| {
+            route.model == "gpt-5.5"
+                && route.provider == "ccs"
+                && route.api_method == "openai-responses-api:ccs"
+                && route.available
+        }),
+        "restored agent should expose the ccs Responses route: {routes:?}"
+    );
+    assert!(
+        !routes.iter().any(|route| route.api_method == "openrouter"),
+        "restored ccs session should not leak OpenRouter fallback routes: {routes:?}"
+    );
+
+    crate::config::Config::invalidate_cache();
+    restore_env_var("JCODE_OPENAI_COMPAT_PROTOCOL", prev_protocol);
+    restore_env_var("JCODE_OPENROUTER_ALLOW_NO_AUTH", prev_no_auth);
+    restore_env_var("JCODE_OPENROUTER_API_BASE", prev_api_base);
+    restore_env_var("JCODE_PROVIDER_PROFILE_NAME", prev_profile_name);
+    restore_env_var("JCODE_PROVIDER_PROFILE_ACTIVE", prev_profile_active);
+    restore_env_var("JCODE_NAMED_PROVIDER_PROFILE", prev_profile);
+    restore_env_var("JCODE_HOME", prev_home);
+}
+
+#[tokio::test]
+async fn restore_session_uses_config_default_named_responses_for_stale_openrouter_key() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_profile = std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE");
+    let prev_profile_active = std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE");
+    let prev_profile_name = std::env::var_os("JCODE_PROVIDER_PROFILE_NAME");
+    let prev_api_base = std::env::var_os("JCODE_OPENROUTER_API_BASE");
+    let prev_no_auth = std::env::var_os("JCODE_OPENROUTER_ALLOW_NO_AUTH");
+    let prev_protocol = std::env::var_os("JCODE_OPENAI_COMPAT_PROTOCOL");
+    crate::env::set_var("JCODE_HOME", temp.path());
+    crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
+    crate::env::remove_var("JCODE_PROVIDER_PROFILE_ACTIVE");
+    crate::env::remove_var("JCODE_PROVIDER_PROFILE_NAME");
+    crate::env::remove_var("JCODE_OPENROUTER_API_BASE");
+    crate::env::remove_var("JCODE_OPENROUTER_ALLOW_NO_AUTH");
+    crate::env::remove_var("JCODE_OPENAI_COMPAT_PROTOCOL");
+
+    let config_path = crate::config::Config::path().expect("config path");
+    std::fs::create_dir_all(config_path.parent().expect("config parent"))
+        .expect("create config parent");
+    std::fs::write(
+        &config_path,
+        r#"
+        [provider]
+        default_provider = "ccs"
+        default_model = "gpt-5.5"
+
+        [providers.ccs]
+        type = "openai-responses-api"
+        base_url = "http://127.0.0.1:5000/v1"
+        auth = "none"
+        default_model = "gpt-5.5"
+        requires_api_key = false
+
+        [[providers.ccs.models]]
+        id = "gpt-5.5"
+        "#,
+    )
+    .expect("write config");
+    crate::config::Config::invalidate_cache();
+
+    let provider: Arc<dyn Provider> = Arc::new(crate::provider::MultiProvider::new());
+    let registry = Registry::empty();
+    let mut agent = Agent::new(provider, registry);
+    let mut restored_session = crate::session::Session::create_with_id(
+        "session_restore_stale_openrouter_to_ccs".to_string(),
+        None,
+        None,
+    );
+    restored_session.model = Some("gpt-5.5".to_string());
+    restored_session.provider_key = Some("openrouter".to_string());
+    restored_session.save().expect("save restored session");
+
+    agent
+        .restore_session(&restored_session.id)
+        .expect("restore session should succeed");
+
+    assert_eq!(agent.provider_name(), "ccs");
+    assert_eq!(agent.provider_model(), "gpt-5.5");
+    assert_eq!(agent.session_provider_key().as_deref(), Some("ccs"));
+    assert!(
+        agent
+            .model_routes()
+            .iter()
+            .any(|route| route.model == "gpt-5.5"
+                && route.provider == "ccs"
+                && route.api_method == "openai-responses-api:ccs")
+    );
+
+    crate::config::Config::invalidate_cache();
+    restore_env_var("JCODE_OPENAI_COMPAT_PROTOCOL", prev_protocol);
+    restore_env_var("JCODE_OPENROUTER_ALLOW_NO_AUTH", prev_no_auth);
+    restore_env_var("JCODE_OPENROUTER_API_BASE", prev_api_base);
+    restore_env_var("JCODE_PROVIDER_PROFILE_NAME", prev_profile_name);
+    restore_env_var("JCODE_PROVIDER_PROFILE_ACTIVE", prev_profile_active);
+    restore_env_var("JCODE_NAMED_PROVIDER_PROFILE", prev_profile);
+    restore_env_var("JCODE_HOME", prev_home);
 }
 
 #[tokio::test]

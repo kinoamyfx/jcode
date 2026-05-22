@@ -432,11 +432,9 @@ fn surface_timeout_backoff_doubles_until_cap_and_resets() {
     assert_eq!(delays[1], SURFACE_TIMEOUT_BACKOFF_MIN * 2);
     assert_eq!(delays[2], SURFACE_TIMEOUT_BACKOFF_MIN * 4);
     assert!(delays.windows(2).all(|pair| pair[1] >= pair[0]));
-    assert!(
-        delays
-            .iter()
-            .all(|delay| *delay <= SURFACE_TIMEOUT_BACKOFF_MAX)
-    );
+    assert!(delays
+        .iter()
+        .all(|delay| *delay <= SURFACE_TIMEOUT_BACKOFF_MAX));
 
     backoff.reset();
     assert_eq!(backoff.record_timeout().0, SURFACE_TIMEOUT_BACKOFF_MIN);
@@ -593,11 +591,9 @@ fn single_session_vertices_include_a_draft_caret() {
     push_single_session_caret(&mut typed_vertices, &app, PhysicalSize::new(640, 480), None);
 
     assert!(!empty_vertices.is_empty());
-    assert!(
-        typed_vertices
-            .iter()
-            .any(|vertex| vertex.color == SINGLE_SESSION_CARET_COLOR)
-    );
+    assert!(typed_vertices
+        .iter()
+        .any(|vertex| vertex.color == SINGLE_SESSION_CARET_COLOR));
 }
 
 #[test]
@@ -749,11 +745,10 @@ fn fresh_single_session_without_crashes_keeps_refresh_as_redraw() {
         app.handle_key(KeyInput::RefreshSessions),
         KeyOutcome::Redraw
     );
-    assert!(
-        !app.body_styled_lines()
-            .iter()
-            .any(|line| line.text.contains("crashed session"))
-    );
+    assert!(!app
+        .body_styled_lines()
+        .iter()
+        .any(|line| line.text.contains("crashed session")));
 }
 
 #[test]
@@ -985,7 +980,10 @@ fn single_session_slash_suggestions_support_tui_style_fuzzy_abbreviations() {
     let mut app = SingleSessionApp::new(None);
     app.handle_key(KeyInput::Character("/cp".to_string()));
 
-    assert_eq!(app.active_inline_widget(), Some(InlineWidgetKind::SlashSuggestions));
+    assert_eq!(
+        app.active_inline_widget(),
+        Some(InlineWidgetKind::SlashSuggestions)
+    );
     let suggestions = app.inline_widget_styled_lines();
     assert!(suggestions.iter().any(|line| {
         line.style == SingleSessionLineStyle::OverlaySelection && line.text.contains("/copy")
@@ -999,7 +997,10 @@ fn single_session_slash_suggestions_support_tui_style_fuzzy_abbreviations() {
 fn single_session_raw_slash_tab_completion_uses_fuzzy_after_suggestions_are_dismissed() {
     let mut app = SingleSessionApp::new(None);
     app.handle_key(KeyInput::Character("/cp".to_string()));
-    assert_eq!(app.active_inline_widget(), Some(InlineWidgetKind::SlashSuggestions));
+    assert_eq!(
+        app.active_inline_widget(),
+        Some(InlineWidgetKind::SlashSuggestions)
+    );
 
     assert_eq!(app.handle_key(KeyInput::Escape), KeyOutcome::Redraw);
     assert_eq!(app.active_inline_widget(), None);
@@ -1012,7 +1013,10 @@ fn single_session_raw_slash_tab_completion_uses_fuzzy_after_suggestions_are_dism
 fn single_session_raw_slash_tab_completion_covers_commands_from_help_table() {
     let mut app = SingleSessionApp::new(None);
     app.handle_key(KeyInput::Character("/ef".to_string()));
-    assert_eq!(app.active_inline_widget(), Some(InlineWidgetKind::SlashSuggestions));
+    assert_eq!(
+        app.active_inline_widget(),
+        Some(InlineWidgetKind::SlashSuggestions)
+    );
 
     assert_eq!(app.handle_key(KeyInput::Escape), KeyOutcome::Redraw);
     assert_eq!(app.active_inline_widget(), None);
@@ -1092,11 +1096,9 @@ fn single_session_slash_suggestions_filter_select_and_submit() {
     assert!(suggestion_text.contains("slash command suggestions"));
     assert!(suggestion_text.contains("/clear"));
     assert!(suggestion_text.contains("/copy [latest|code|transcript]"));
-    assert!(
-        !suggestions
-            .iter()
-            .any(|line| line.text.trim_start().starts_with("/help "))
-    );
+    assert!(!suggestions
+        .iter()
+        .any(|line| line.text.trim_start().starts_with("/help ")));
     assert!(suggestions.iter().any(|line| {
         line.style == SingleSessionLineStyle::OverlaySelection && line.text.contains("/commands")
     }));
@@ -1397,11 +1399,10 @@ fn single_session_info_hotkey_changes_render_cache_and_hides_welcome_body() {
         app.active_inline_widget(),
         Some(InlineWidgetKind::SessionInfo)
     );
-    assert!(
-        app.inline_widget_styled_lines()
-            .iter()
-            .any(|line| line.text.contains("session info"))
-    );
+    assert!(app
+        .inline_widget_styled_lines()
+        .iter()
+        .any(|line| line.text.contains("session info")));
 }
 
 #[test]
@@ -1557,11 +1558,10 @@ fn single_session_rename_event_updates_title_and_meta_status() {
         Some("New Title")
     );
     assert_eq!(app.status.as_deref(), Some("session renamed"));
-    assert!(
-        app.body_lines()
-            .join("\n")
-            .contains("renamed session to New Title")
-    );
+    assert!(app
+        .body_lines()
+        .join("\n")
+        .contains("renamed session to New Title"));
 }
 
 #[test]
@@ -1630,11 +1630,10 @@ fn single_session_unknown_slash_command_stays_local() {
     assert_eq!(app.handle_key(KeyInput::SubmitDraft), KeyOutcome::Redraw);
     assert!(app.messages.is_empty());
     assert_eq!(app.draft, "/definitely-not-real");
-    assert!(
-        app.status
-            .as_deref()
-            .is_some_and(|status| status.contains("unknown desktop slash command"))
-    );
+    assert!(app
+        .status
+        .as_deref()
+        .is_some_and(|status| status.contains("unknown desktop slash command")));
 }
 
 #[test]
@@ -1707,12 +1706,10 @@ fn single_session_rich_copy_search_and_media_wiring_are_available() {
         block.kind,
         desktop_rich_text::TranscriptBlockKind::ImageAttachment { .. }
     )));
-    assert!(
-        document
-            .jumps
-            .iter()
-            .any(|jump| jump.kind == desktop_rich_text::TranscriptJumpKind::Media)
-    );
+    assert!(document
+        .jumps
+        .iter()
+        .any(|jump| jump.kind == desktop_rich_text::TranscriptJumpKind::Media));
 }
 
 #[test]
@@ -2233,11 +2230,9 @@ fn desktop_space_key_inserts_visible_prompt_space() {
         KeyOutcome::Redraw
     );
     assert_eq!(app.composer_text(), "1› hello world");
-    assert!(
-        single_session_text_key(&app, PhysicalSize::new(420, 640))
-            .draft
-            .contains("hello world")
-    );
+    assert!(single_session_text_key(&app, PhysicalSize::new(420, 640))
+        .draft
+        .contains("hello world"));
 }
 
 #[test]
@@ -2704,38 +2699,30 @@ fn single_session_body_styled_lines_follow_roles_and_overlays() {
 
     let lines = app.body_styled_lines();
     let segments = single_session_styled_text_segments(&lines);
-    assert!(
-        segments.contains(&(
-            "1",
-            Attrs::new()
-                .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
-                .color(user_prompt_number_color(2))
-        ))
-    );
-    assert!(
-        segments.contains(&(
-            "› ",
-            Attrs::new()
-                .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
-                .color(text_color(USER_PROMPT_ACCENT_COLOR))
-        ))
-    );
-    assert!(
-        segments.contains(&(
-            "question",
-            Attrs::new()
-                .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
-                .color(single_session_line_color(SingleSessionLineStyle::User))
-        ))
-    );
-    assert!(
-        segments.contains(&(
-            "answer",
-            Attrs::new()
-                .family(Family::Name(SINGLE_SESSION_ASSISTANT_FONT_FAMILY))
-                .color(single_session_line_color(SingleSessionLineStyle::Assistant))
-        ))
-    );
+    assert!(segments.contains(&(
+        "1",
+        Attrs::new()
+            .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
+            .color(user_prompt_number_color(2))
+    )));
+    assert!(segments.contains(&(
+        "› ",
+        Attrs::new()
+            .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
+            .color(text_color(USER_PROMPT_ACCENT_COLOR))
+    )));
+    assert!(segments.contains(&(
+        "question",
+        Attrs::new()
+            .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
+            .color(single_session_line_color(SingleSessionLineStyle::User))
+    )));
+    assert!(segments.contains(&(
+        "answer",
+        Attrs::new()
+            .family(Family::Name(SINGLE_SESSION_ASSISTANT_FONT_FAMILY))
+            .color(single_session_line_color(SingleSessionLineStyle::Assistant))
+    )));
 
     assert_eq!(
         style_for_text(&lines, "1  question"),
@@ -2790,16 +2777,14 @@ fn assistant_symbol_lines_use_main_font_to_avoid_missing_glyph_boxes() {
         inline_spans: Vec::new(),
     }];
     let symbol_segments = single_session_styled_text_segments(&symbol_lines);
-    assert!(
-        symbol_segments.contains(&(
-            symbol_line,
-            Attrs::new()
-                .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
-                .color(single_session_line_color(
-                    SingleSessionLineStyle::AssistantLink
-                ))
-        ))
-    );
+    assert!(symbol_segments.contains(&(
+        symbol_line,
+        Attrs::new()
+            .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
+            .color(single_session_line_color(
+                SingleSessionLineStyle::AssistantLink
+            ))
+    )));
 
     let plain_line = "plain assistant prose";
     let plain_lines = [SingleSessionStyledLine {
@@ -2808,14 +2793,12 @@ fn assistant_symbol_lines_use_main_font_to_avoid_missing_glyph_boxes() {
         inline_spans: Vec::new(),
     }];
     let plain_segments = single_session_styled_text_segments(&plain_lines);
-    assert!(
-        plain_segments.contains(&(
-            plain_line,
-            Attrs::new()
-                .family(Family::Name(SINGLE_SESSION_ASSISTANT_FONT_FAMILY))
-                .color(single_session_line_color(SingleSessionLineStyle::Assistant))
-        ))
-    );
+    assert!(plain_segments.contains(&(
+        plain_line,
+        Attrs::new()
+            .family(Family::Name(SINGLE_SESSION_ASSISTANT_FONT_FAMILY))
+            .color(single_session_line_color(SingleSessionLineStyle::Assistant))
+    )));
 }
 
 #[test]
@@ -2885,24 +2868,20 @@ fn assistant_inline_code_uses_code_text_attrs_inside_prose() {
 
     let segments = single_session_styled_text_segments(&lines);
 
-    assert!(
-        segments.contains(&(
-            "Use ",
-            Attrs::new()
-                .family(Family::Name(SINGLE_SESSION_ASSISTANT_FONT_FAMILY))
-                .color(single_session_line_color(SingleSessionLineStyle::Assistant))
-        ))
-    );
+    assert!(segments.contains(&(
+        "Use ",
+        Attrs::new()
+            .family(Family::Name(SINGLE_SESSION_ASSISTANT_FONT_FAMILY))
+            .color(single_session_line_color(SingleSessionLineStyle::Assistant))
+    )));
     assert!(!segments.iter().any(|(text, _)| text.contains('`')));
     for code_segment in ["cargo test", "cargo clippy"] {
-        assert!(
-            segments.contains(&(
-                code_segment,
-                Attrs::new()
-                    .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
-                    .color(single_session_line_color(SingleSessionLineStyle::Code))
-            ))
-        );
+        assert!(segments.contains(&(
+            code_segment,
+            Attrs::new()
+                .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
+                .color(single_session_line_color(SingleSessionLineStyle::Code))
+        )));
     }
 }
 
@@ -2940,32 +2919,26 @@ fn rich_transcript_line_segments_apply_syntax_ansi_and_search_attrs() {
 
     let segments = rich_line_text_segments(&line);
 
-    assert!(
-        segments.contains(&(
-            "fn",
-            Attrs::new()
-                .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
-                .color(text_color([0.350, 0.145, 0.640, 1.0]))
-        ))
-    );
-    assert!(
-        segments.contains(&(
-            "main",
-            Attrs::new()
-                .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
-                .color(text_color(STATUS_TEXT_ACCENT_COLOR))
-                .weight(glyphon::Weight::BOLD)
-        ))
-    );
-    assert!(
-        segments.contains(&(
-            "ok",
-            Attrs::new()
-                .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
-                .color(text_color([0.035, 0.360, 0.220, 1.0]))
-                .weight(glyphon::Weight::BOLD)
-        ))
-    );
+    assert!(segments.contains(&(
+        "fn",
+        Attrs::new()
+            .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
+            .color(text_color([0.350, 0.145, 0.640, 1.0]))
+    )));
+    assert!(segments.contains(&(
+        "main",
+        Attrs::new()
+            .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
+            .color(text_color(STATUS_TEXT_ACCENT_COLOR))
+            .weight(glyphon::Weight::BOLD)
+    )));
+    assert!(segments.contains(&(
+        "ok",
+        Attrs::new()
+            .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
+            .color(text_color([0.035, 0.360, 0.220, 1.0]))
+            .weight(glyphon::Weight::BOLD)
+    )));
 }
 
 #[test]
@@ -3226,56 +3199,44 @@ fn assistant_markdown_inline_segments_style_semantics_and_task_markers() {
 
     let segments = single_session_styled_text_segments(&lines);
 
-    assert!(
-        segments.contains(&(
-            "bold",
-            Attrs::new()
-                .family(Family::Name(SINGLE_SESSION_ASSISTANT_FONT_FAMILY))
-                .color(single_session_line_color(SingleSessionLineStyle::Assistant))
-                .weight(glyphon::Weight::BOLD)
-        ))
-    );
-    assert!(
-        segments.contains(&(
-            "em",
-            Attrs::new()
-                .family(Family::Name(SINGLE_SESSION_ASSISTANT_FONT_FAMILY))
-                .color(single_session_line_color(SingleSessionLineStyle::Assistant))
-                .style(glyphon::Style::Italic)
-        ))
-    );
-    assert!(
-        segments.contains(&(
-            "old",
-            Attrs::new()
-                .family(Family::Name(SINGLE_SESSION_ASSISTANT_FONT_FAMILY))
-                .color(text_color(MARKDOWN_STRIKE_TEXT_COLOR))
-        ))
-    );
-    assert!(
-        segments.contains(&(
-            "x+y",
-            Attrs::new()
-                .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
-                .color(single_session_line_color(SingleSessionLineStyle::Code))
-        ))
-    );
-    assert!(
-        segments.contains(&(
-            "✓ ",
-            Attrs::new()
-                .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
-                .color(text_color(MARKDOWN_TASK_DONE_COLOR))
-        ))
-    );
-    assert!(
-        segments.contains(&(
-            "☐ ",
-            Attrs::new()
-                .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
-                .color(text_color(MARKDOWN_TASK_OPEN_COLOR))
-        ))
-    );
+    assert!(segments.contains(&(
+        "bold",
+        Attrs::new()
+            .family(Family::Name(SINGLE_SESSION_ASSISTANT_FONT_FAMILY))
+            .color(single_session_line_color(SingleSessionLineStyle::Assistant))
+            .weight(glyphon::Weight::BOLD)
+    )));
+    assert!(segments.contains(&(
+        "em",
+        Attrs::new()
+            .family(Family::Name(SINGLE_SESSION_ASSISTANT_FONT_FAMILY))
+            .color(single_session_line_color(SingleSessionLineStyle::Assistant))
+            .style(glyphon::Style::Italic)
+    )));
+    assert!(segments.contains(&(
+        "old",
+        Attrs::new()
+            .family(Family::Name(SINGLE_SESSION_ASSISTANT_FONT_FAMILY))
+            .color(text_color(MARKDOWN_STRIKE_TEXT_COLOR))
+    )));
+    assert!(segments.contains(&(
+        "x+y",
+        Attrs::new()
+            .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
+            .color(single_session_line_color(SingleSessionLineStyle::Code))
+    )));
+    assert!(segments.contains(&(
+        "✓ ",
+        Attrs::new()
+            .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
+            .color(text_color(MARKDOWN_TASK_DONE_COLOR))
+    )));
+    assert!(segments.contains(&(
+        "☐ ",
+        Attrs::new()
+            .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
+            .color(text_color(MARKDOWN_TASK_OPEN_COLOR))
+    )));
 }
 
 #[test]
@@ -3322,54 +3283,42 @@ fn single_session_tool_text_segments_use_stateful_colors() {
 
     let segments = single_session_styled_text_segments(&lines);
 
-    assert!(
-        segments.contains(&(
-            "✓",
-            Attrs::new()
-                .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
-                .color(text_color(TOOL_SUCCESS_TEXT_COLOR))
-        ))
-    );
-    assert!(
-        segments.contains(&(
-            "bash",
-            Attrs::new()
-                .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
-                .color(text_color(TOOL_TEXT_COLOR))
-        ))
-    );
-    assert!(
-        segments.contains(&(
-            "done",
-            Attrs::new()
-                .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
-                .color(text_color(TOOL_SUCCESS_TEXT_COLOR))
-        ))
-    );
-    assert!(
-        segments.contains(&(
-            "tests passed",
-            Attrs::new()
-                .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
-                .color(text_color(TOOL_DETAIL_TEXT_COLOR))
-        ))
-    );
-    assert!(
-        segments.contains(&(
-            "intent: Run tests",
-            Attrs::new()
-                .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
-                .color(text_color(TOOL_DETAIL_TEXT_COLOR))
-        ))
-    );
-    assert!(
-        segments.contains(&(
-            "plain tool output",
-            Attrs::new()
-                .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
-                .color(text_color(TOOL_DETAIL_TEXT_COLOR))
-        ))
-    );
+    assert!(segments.contains(&(
+        "✓",
+        Attrs::new()
+            .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
+            .color(text_color(TOOL_SUCCESS_TEXT_COLOR))
+    )));
+    assert!(segments.contains(&(
+        "bash",
+        Attrs::new()
+            .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
+            .color(text_color(TOOL_TEXT_COLOR))
+    )));
+    assert!(segments.contains(&(
+        "done",
+        Attrs::new()
+            .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
+            .color(text_color(TOOL_SUCCESS_TEXT_COLOR))
+    )));
+    assert!(segments.contains(&(
+        "tests passed",
+        Attrs::new()
+            .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
+            .color(text_color(TOOL_DETAIL_TEXT_COLOR))
+    )));
+    assert!(segments.contains(&(
+        "intent: Run tests",
+        Attrs::new()
+            .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
+            .color(text_color(TOOL_DETAIL_TEXT_COLOR))
+    )));
+    assert!(segments.contains(&(
+        "plain tool output",
+        Attrs::new()
+            .family(Family::Name(SINGLE_SESSION_FONT_FAMILY))
+            .color(text_color(TOOL_DETAIL_TEXT_COLOR))
+    )));
 }
 
 #[test]
@@ -3407,10 +3356,9 @@ fn single_session_transcript_card_runs_group_card_styles() {
     );
 
     // Tool rows are neutral inline transcript rows, not orange card runs.
-    assert!(
-        runs.iter()
-            .all(|run| run.style != SingleSessionLineStyle::Tool)
-    );
+    assert!(runs
+        .iter()
+        .all(|run| run.style != SingleSessionLineStyle::Tool));
     assert!(lines.iter().any(|line| line.text == "  bash done"));
 
     let error = runs
@@ -4152,11 +4100,10 @@ fn single_session_model_cycle_updates_status_and_transcript() {
         app.status.as_deref(),
         Some("model: Claude · claude-opus-4-5")
     );
-    assert!(
-        app.body_lines()
-            .join("\n")
-            .contains("model switched to Claude · claude-opus-4-5")
-    );
+    assert!(app
+        .body_lines()
+        .join("\n")
+        .contains("model switched to Claude · claude-opus-4-5"));
 }
 
 #[test]
@@ -4186,11 +4133,10 @@ fn single_session_model_picker_loads_filters_and_selects_model() {
         app.active_inline_widget_mode(),
         Some(InlineWidgetMode::Interactive)
     );
-    assert!(
-        app.inline_widget_styled_lines()
-            .into_iter()
-            .any(|line| line.text.contains("Loading models"))
-    );
+    assert!(app
+        .inline_widget_styled_lines()
+        .into_iter()
+        .any(|line| line.text.contains("Loading models")));
 
     app.apply_session_event(session_launch::DesktopSessionEvent::ModelCatalog {
         current_model: Some("claude-sonnet-4-5".to_string()),
@@ -4316,6 +4262,35 @@ fn single_session_model_picker_filter_supports_fuzzy_abbreviations() {
 }
 
 #[test]
+fn single_session_model_picker_preserves_named_profile_route_on_select() {
+    let mut app = SingleSessionApp::new(None);
+    assert_eq!(
+        app.handle_key(KeyInput::OpenModelPicker),
+        KeyOutcome::LoadModelCatalog
+    );
+
+    app.apply_session_event(session_launch::DesktopSessionEvent::ModelCatalog {
+        current_model: Some("gemini-3.5-flash".to_string()),
+        provider_name: Some("ccsa".to_string()),
+        models: vec![session_launch::DesktopModelChoice {
+            model: "gemini-3.5-flash".to_string(),
+            provider: Some("ccsa".to_string()),
+            api_method: Some("anthropic-messages-api:ccsa".to_string()),
+            detail: Some("http://127.0.0.1:5000/v1 · messages".to_string()),
+            available: true,
+        }],
+        reasoning_effort: None,
+        service_tier: None,
+        compaction_mode: None,
+    });
+
+    assert_eq!(
+        app.handle_key(KeyInput::SubmitDraft),
+        KeyOutcome::SetModel("ccsa:gemini-3.5-flash".to_string())
+    );
+}
+
+#[test]
 fn single_session_session_switcher_loads_filters_and_resumes_session() {
     let mut app = SingleSessionApp::new(None);
     app.messages
@@ -4336,14 +4311,13 @@ fn single_session_session_switcher_loads_filters_and_resumes_session() {
         app.active_inline_widget_mode(),
         Some(InlineWidgetMode::Interactive)
     );
-    assert!(
-        app.inline_widget_styled_lines()
-            .into_iter()
-            .map(|line| line.text)
-            .collect::<Vec<_>>()
-            .join("\n")
-            .contains("loading recent sessions")
-    );
+    assert!(app
+        .inline_widget_styled_lines()
+        .into_iter()
+        .map(|line| line.text)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .contains("loading recent sessions"));
 
     app.apply_session_switcher_cards(vec![
         test_session_card("session_alpha", "alpha", "alpha status"),
@@ -4374,14 +4348,13 @@ fn single_session_session_switcher_loads_filters_and_resumes_session() {
         app.handle_key(KeyInput::Character("beta".to_string())),
         KeyOutcome::Redraw
     );
-    assert!(
-        app.inline_widget_styled_lines()
-            .into_iter()
-            .map(|line| line.text)
-            .collect::<Vec<_>>()
-            .join("\n")
-            .contains("filter: beta")
-    );
+    assert!(app
+        .inline_widget_styled_lines()
+        .into_iter()
+        .map(|line| line.text)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .contains("filter: beta"));
 
     assert_eq!(app.handle_key(KeyInput::SubmitDraft), KeyOutcome::Redraw);
     assert!(!app.session_switcher.open);
@@ -4576,11 +4549,10 @@ fn initial_single_session_app_marks_resume_visible_before_interaction() {
     };
 
     assert_eq!(app.live_session_id.as_deref(), Some("session_missing"));
-    assert!(
-        !app.body_lines()
-            .join("\n")
-            .contains("What are we building today")
-    );
+    assert!(!app
+        .body_lines()
+        .join("\n")
+        .contains("What are we building today"));
     assert!(app.body_lines().join("\n").contains("resumed session"));
 }
 
@@ -4597,14 +4569,13 @@ fn single_session_session_switcher_marks_current_session_and_reloads() {
     app.apply_session_switcher_cards(vec![beta, alpha]);
 
     assert_eq!(app.session_switcher.selected, 1);
-    assert!(
-        app.inline_widget_styled_lines()
-            .into_iter()
-            .map(|line| line.text)
-            .collect::<Vec<_>>()
-            .join("\n")
-            .contains("› ✓ alpha")
-    );
+    assert!(app
+        .inline_widget_styled_lines()
+        .into_iter()
+        .map(|line| line.text)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .contains("› ✓ alpha"));
 
     assert_eq!(
         app.handle_key(KeyInput::RefreshSessions),
@@ -4627,14 +4598,13 @@ fn single_session_model_picker_updates_current_model_after_switch() {
 
     assert_eq!(app.model_picker.current_model.as_deref(), Some("gpt-5.4"));
     assert_eq!(app.model_picker.provider_name.as_deref(), Some("OpenAI"));
-    assert!(
-        app.inline_widget_styled_lines()
-            .into_iter()
-            .map(|line| line.text)
-            .collect::<Vec<_>>()
-            .join("\n")
-            .contains("Model picker    current OpenAI · gpt-5.4")
-    );
+    assert!(app
+        .inline_widget_styled_lines()
+        .into_iter()
+        .map(|line| line.text)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .contains("Model picker    current OpenAI · gpt-5.4"));
 }
 
 #[test]
@@ -6011,11 +5981,9 @@ fn long_single_session_transcript_exposes_scrollbar_metrics() {
     assert!(metrics.max_scroll_lines > 0);
 
     let vertices = build_single_session_vertices(&app, size, 0.0, 0);
-    assert!(
-        vertices
-            .iter()
-            .any(|vertex| vertex.color == [0.035, 0.065, 0.145, 0.34])
-    );
+    assert!(vertices
+        .iter()
+        .any(|vertex| vertex.color == [0.035, 0.065, 0.145, 0.34]));
 }
 
 #[test]
@@ -6116,11 +6084,10 @@ fn fresh_welcome_model_picker_only_reserves_inline_lane() {
         key.body.is_empty(),
         "model picker status should not become transcript/body text"
     );
-    assert!(
-        key.inline_widget
-            .iter()
-            .any(|line| line.text.contains("Model picker"))
-    );
+    assert!(key
+        .inline_widget
+        .iter()
+        .any(|line| line.text.contains("Model picker")));
     assert_eq!(
         single_session_draft_top_for_app(&app, size),
         single_session_draft_top(size),
@@ -6213,11 +6180,10 @@ fn fresh_submit_keeps_single_visual_timeline_without_transcript_greeting() {
     assert!(vertices_have_color(&vertices, WELCOME_AURORA_BLUE));
     assert_runtime_welcome_hero_available(&app, size);
     assert!(vertices_have_rgb(&vertices, NATIVE_SPINNER_HEAD_COLOR));
-    assert!(
-        key.body
-            .iter()
-            .any(|line| line.text.contains("hello desktop"))
-    );
+    assert!(key
+        .body
+        .iter()
+        .any(|line| line.text.contains("hello desktop")));
     let submitted_index = key
         .body
         .iter()
@@ -6300,11 +6266,9 @@ fn long_transcript_keeps_welcome_visual_only() {
     }
 
     let bottom = single_session_visible_body(&app, size).join("\n");
-    assert!(
-        !HANDWRITTEN_WELCOME_PHRASES
-            .iter()
-            .any(|phrase| bottom.contains(phrase))
-    );
+    assert!(!HANDWRITTEN_WELCOME_PHRASES
+        .iter()
+        .any(|phrase| bottom.contains(phrase)));
     assert!(bottom.contains("message 47"));
 
     let metrics = single_session_body_scroll_metrics(&app, size, 0).expect("scroll metrics");
@@ -6312,11 +6276,9 @@ fn long_transcript_keeps_welcome_visual_only() {
     let top = single_session_visible_body(&app, size).join("\n");
     let key = single_session_text_key(&app, size);
 
-    assert!(
-        !HANDWRITTEN_WELCOME_PHRASES
-            .iter()
-            .any(|phrase| top.contains(phrase))
-    );
+    assert!(!HANDWRITTEN_WELCOME_PHRASES
+        .iter()
+        .any(|phrase| top.contains(phrase)));
     assert!(!top.contains("message 47"));
     assert_is_handwritten_welcome_phrase(&key.welcome_hero);
     assert_runtime_welcome_hero_available(&app, size);
@@ -6333,16 +6295,12 @@ fn single_session_without_session_is_native_fresh_draft() {
         app.handle_key(KeyInput::SpawnPanel),
         KeyOutcome::SpawnSession
     );
-    assert!(
-        single_session_lines(None)
-            .iter()
-            .any(|line| line.contains("shared desktop session runtime"))
-    );
-    assert!(
-        single_session_lines(None)
-            .iter()
-            .all(|line| !line.contains("execution is connected"))
-    );
+    assert!(single_session_lines(None)
+        .iter()
+        .any(|line| line.contains("shared desktop session runtime")));
+    assert!(single_session_lines(None)
+        .iter()
+        .all(|line| !line.contains("execution is connected")));
 }
 
 #[test]
@@ -6467,14 +6425,16 @@ fn single_session_wraps_one_session_card() {
 
 #[test]
 fn workspace_focused_session_promotes_to_single_session_app() {
-    let mut app = DesktopApp::Workspace(Workspace::from_session_cards(vec![workspace::SessionCard {
-        session_id: "session_alpha".to_string(),
-        title: "alpha".to_string(),
-        subtitle: "active".to_string(),
-        detail: "3 msgs".to_string(),
-        preview_lines: vec!["user hello".to_string()],
-        detail_lines: vec!["assistant hi".to_string()],
-    }]));
+    let mut app = DesktopApp::Workspace(Workspace::from_session_cards(vec![
+        workspace::SessionCard {
+            session_id: "session_alpha".to_string(),
+            title: "alpha".to_string(),
+            subtitle: "active".to_string(),
+            detail: "3 msgs".to_string(),
+            preview_lines: vec!["user hello".to_string()],
+            detail_lines: vec!["assistant hi".to_string()],
+        },
+    ]));
 
     assert!(app.promote_focused_workspace_session());
     let snapshot = app.debug_snapshot();
@@ -6500,11 +6460,9 @@ fn single_session_surface_is_the_panel_primitive() {
     assert_eq!(surface.title, "alpha");
     assert_eq!(surface.session_id.as_deref(), Some("session_alpha"));
     assert_eq!((surface.lane, surface.column), (0, 0));
-    assert!(
-        surface
-            .body_lines
-            .contains(&"single session mode".to_string())
-    );
+    assert!(surface
+        .body_lines
+        .contains(&"single session mode".to_string()));
 }
 
 #[test]

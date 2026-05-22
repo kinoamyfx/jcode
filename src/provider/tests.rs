@@ -20,6 +20,15 @@ fn with_clean_provider_test_env<T>(f: impl FnOnce() -> T) -> T {
         "JCODE_OPENROUTER_MODEL_CATALOG",
         "JCODE_OPENROUTER_MODEL",
         "JCODE_OPENROUTER_STATIC_MODELS",
+        "JCODE_OPENAI_COMPAT_PROTOCOL",
+        "JCODE_ANTHROPIC_API_BASE",
+        "JCODE_ANTHROPIC_API_KEY_NAME",
+        "JCODE_ANTHROPIC_ENV_FILE",
+        "JCODE_ANTHROPIC_ALLOW_NO_AUTH",
+        "JCODE_ANTHROPIC_AUTH_HEADER",
+        "JCODE_ANTHROPIC_AUTH_HEADER_NAME",
+        "JCODE_ANTHROPIC_MODEL",
+        "JCODE_ANTHROPIC_STATIC_MODELS",
         "JCODE_OPENAI_COMPAT_API_BASE",
         "JCODE_OPENAI_COMPAT_API_KEY_NAME",
         "JCODE_OPENAI_COMPAT_ENV_FILE",
@@ -320,13 +329,378 @@ fn named_responses_api_profile_is_listed_and_selectable() {
             .set_model("responses-gateway:gpt-5.5")
             .expect("registered Responses API provider should be selectable");
 
-        assert_eq!(provider.active_provider(), ActiveProvider::OpenRouter);
+        assert_eq!(
+            provider.active_provider(),
+            ActiveProvider::CustomOpenAiResponses
+        );
         assert_eq!(provider.model(), "gpt-5.5");
         let active_route = provider
-            .openrouter_provider()
-            .and_then(|openrouter| openrouter.direct_openai_compatible_route_parts())
+            .custom_openai_responses_provider()
+            .map(|provider| provider.route_parts())
             .expect("active custom provider route");
         assert_eq!(active_route.1, "openai-responses-api:responses-gateway");
+
+        crate::config::Config::invalidate_cache();
+    });
+}
+
+#[test]
+fn named_anthropic_messages_profile_is_listed_and_selectable() {
+    with_clean_provider_test_env(|| {
+        let config_path = crate::config::Config::path().expect("config path");
+        std::fs::create_dir_all(config_path.parent().expect("config parent"))
+            .expect("create config parent");
+        std::fs::write(
+            &config_path,
+            r#"
+            [providers.claude-gateway]
+            type = "anthropic-messages-api"
+            base_url = "http://localhost:8766/v1"
+            auth = "none"
+            default_model = "claude-sonnet-4-6"
+            requires_api_key = false
+
+            [[providers.claude-gateway.models]]
+            id = "claude-sonnet-4-6"
+            context_window = 200000
+            "#,
+        )
+        .expect("write config");
+        crate::config::Config::invalidate_cache();
+
+        let provider = MultiProvider::new();
+        let routes = provider.model_routes();
+        assert!(
+            routes.iter().any(|route| {
+                route.model == "claude-sonnet-4-6"
+                    && route.provider == "claude-gateway"
+                    && route.api_method == "anthropic-messages-api:claude-gateway"
+                    && route.available
+            }),
+            "registered Anthropic Messages provider should be visible in model picker routes: {routes:?}"
+        );
+
+        provider
+            .set_model("claude-gateway:claude-sonnet-4-6")
+            .expect("registered Anthropic Messages provider should be selectable");
+
+        assert_eq!(
+            provider.active_provider(),
+            ActiveProvider::CustomAnthropicMessages
+        );
+        assert_eq!(provider.model(), "claude-sonnet-4-6");
+        let active_route = provider
+            .custom_anthropic_messages_provider()
+            .map(|provider| provider.route_parts())
+            .expect("active custom provider route");
+        assert_eq!(active_route.1, "anthropic-messages-api:claude-gateway");
+        assert_eq!(provider.context_window(), 200_000);
+
+        crate::config::Config::invalidate_cache();
+    });
+}
+
+#[test]
+fn named_anthropic_messages_profile_uses_config_context_and_hides_openrouter_fallback() {
+    with_clean_provider_test_env(|| {
+        let config_path = crate::config::Config::path().expect("config path");
+        std::fs::create_dir_all(config_path.parent().expect("config parent"))
+            .expect("create config parent");
+        std::fs::write(
+            &config_path,
+            r#"
+            [provider]
+            default_provider = "ccsa"
+            default_model = "gemini-3.5-flash"
+
+            [providers.ccsa]
+            type = "anthropic-messages-api"
+            base_url = "http://127.0.0.1:5000/v1"
+            auth = "none"
+            default_model = "claude-sonnet-4-6"
+            requires_api_key = false
+
+            [[providers.ccsa.models]]
+            id = "claude-sonnet-4-6"
+            context_window = 800000
+
+            [[providers.ccsa.models]]
+            id = "gemini-3.5-flash"
+            context_window = 800000
+            "#,
+        )
+        .expect("write config");
+        crate::config::Config::invalidate_cache();
+
+        crate::env::set_var("OPENROUTER_API_KEY", "test-openrouter-key");
+        crate::env::set_var("JCODE_OPENROUTER_PROVIDER_FEATURES", "1");
+
+        let provider = MultiProvider::new();
+
+        assert_eq!(
+            provider.active_provider(),
+            ActiveProvider::CustomAnthropicMessages
+        );
+        assert_eq!(provider.name(), "ccsa");
+        assert_eq!(provider.model(), "gemini-3.5-flash");
+        assert_eq!(provider.context_window(), 800_000);
+        assert_eq!(
+            crate::provider::context_limit_for_model_with_provider(
+                "gemini-3.5-flash",
+                Some("ccsa")
+            ),
+            Some(800_000)
+        );
+        provider
+            .set_model("gemini-3.5-flash")
+            .expect("unqualified current-profile model should stay on ccsa");
+        assert_eq!(
+            provider.active_provider(),
+            ActiveProvider::CustomAnthropicMessages
+        );
+        assert_eq!(provider.name(), "ccsa");
+        assert_eq!(provider.model(), "gemini-3.5-flash");
+        assert_eq!(provider.context_window(), 800_000);
+        assert_eq!(
+            provider.available_efforts(),
+            vec!["none", "low", "medium", "high", "xhigh"]
+        );
+        provider
+            .set_reasoning_effort("xhigh")
+            .expect("ccsa Anthropic Messages provider should accept native effort");
+        assert_eq!(provider.reasoning_effort().as_deref(), Some("xhigh"));
+
+        let routes = provider.model_routes();
+        assert!(
+            routes.iter().any(|route| {
+                route.model == "gemini-3.5-flash"
+                    && route.provider == "ccsa"
+                    && route.api_method == "anthropic-messages-api:ccsa"
+                    && route.available
+            }),
+            "ccsa route should be present: {routes:?}"
+        );
+        assert!(
+            !routes
+                .iter()
+                .any(|route| { route.api_method == "openrouter" }),
+            "active ccsa picker must not leak OpenRouter fallback routes: {routes:?}"
+        );
+
+        crate::config::Config::invalidate_cache();
+    });
+}
+
+#[test]
+fn default_named_responses_profile_reapplies_config_over_stale_openrouter_env() {
+    with_clean_provider_test_env(|| {
+        let config_path = crate::config::Config::path().expect("config path");
+        std::fs::create_dir_all(config_path.parent().expect("config parent"))
+            .expect("create config parent");
+        std::fs::write(
+            &config_path,
+            r#"
+            [provider]
+            default_provider = "ccs"
+            default_model = "gpt-5.5"
+
+            [providers.ccs]
+            type = "openai-responses-api"
+            base_url = "http://127.0.0.1:5000/v1"
+            auth = "none"
+            default_model = "gpt-5.5"
+            requires_api_key = false
+
+            [[providers.ccs.models]]
+            id = "gpt-5.5"
+            "#,
+        )
+        .expect("write config");
+        crate::config::Config::invalidate_cache();
+
+        crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", "ccs");
+        crate::env::set_var("JCODE_PROVIDER_PROFILE_ACTIVE", "1");
+        crate::env::set_var("JCODE_PROVIDER_PROFILE_NAME", "ccs");
+        crate::env::set_var("JCODE_OPENROUTER_ALLOW_NO_AUTH", "1");
+        crate::env::set_var("JCODE_OPENROUTER_API_BASE", "https://openrouter.ai/api/v1");
+        crate::env::set_var("JCODE_OPENROUTER_PROVIDER_FEATURES", "1");
+        crate::env::remove_var("JCODE_OPENAI_COMPAT_PROTOCOL");
+
+        let provider = MultiProvider::new();
+        assert_eq!(provider.model(), "gpt-5.5");
+        assert_eq!(provider.name(), "ccs");
+        assert_eq!(
+            std::env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
+            Some("http://127.0.0.1:5000/v1")
+        );
+        assert_eq!(
+            std::env::var("JCODE_OPENAI_COMPAT_PROTOCOL")
+                .ok()
+                .as_deref(),
+            Some("responses")
+        );
+
+        let routes = provider.model_routes();
+        assert!(
+            routes.iter().any(|route| {
+                route.model == "gpt-5.5"
+                    && route.provider == "ccs"
+                    && route.api_method == "openai-responses-api:ccs"
+                    && route.available
+            }),
+            "default named Responses profile should be exposed as a ccs route: {routes:?}"
+        );
+        assert!(
+            !routes.iter().any(|route| {
+                route.api_method == "openrouter"
+                    && matches!(route.provider.as_str(), "OpenAI" | "Anthropic" | "auto")
+            }),
+            "ccs Responses profile must not leak OpenRouter fallback routes: {routes:?}"
+        );
+
+        let forked = provider.fork();
+        let forked_routes = forked.model_routes();
+        assert!(
+            forked_routes.iter().any(|route| {
+                route.model == "gpt-5.5"
+                    && route.provider == "ccs"
+                    && route.api_method == "openai-responses-api:ccs"
+                    && route.available
+            }),
+            "forked remote/session provider should preserve the ccs Responses route: {forked_routes:?}"
+        );
+        assert!(
+            !forked_routes.iter().any(|route| {
+                route.api_method == "openrouter"
+                    && matches!(route.provider.as_str(), "OpenAI" | "Anthropic" | "auto")
+            }),
+            "forked ccs provider must not become a generic OpenRouter provider: {forked_routes:?}"
+        );
+
+        crate::config::Config::invalidate_cache();
+    });
+}
+
+#[test]
+fn default_named_responses_profile_hides_stale_generic_and_unconfigured_builtin_routes() {
+    with_clean_provider_test_env(|| {
+        save_test_openai_compatible_login_config("gpt-5.5");
+        let config_path = crate::config::Config::path().expect("config path");
+        std::fs::create_dir_all(config_path.parent().expect("config parent"))
+            .expect("create config parent");
+        std::fs::write(
+            &config_path,
+            r#"
+            [provider]
+            default_provider = "ccs"
+            default_model = "gpt-5.5"
+
+            [providers.ccs]
+            type = "openai-responses-api"
+            base_url = "http://127.0.0.1:5000/v1"
+            auth = "none"
+            default_model = "gpt-5.5"
+            requires_api_key = false
+
+            [[providers.ccs.models]]
+            id = "gpt-5.5"
+            "#,
+        )
+        .expect("write config");
+        crate::config::Config::invalidate_cache();
+
+        let provider = MultiProvider::new();
+        let routes = provider.model_routes();
+
+        assert!(
+            routes.iter().any(|route| {
+                route.model == "gpt-5.5"
+                    && route.provider == "ccs"
+                    && route.api_method == "openai-responses-api:ccs"
+                    && route.available
+            }),
+            "default named Responses profile should expose the selectable ccs route: {routes:?}"
+        );
+        assert!(
+            !routes.iter().any(|route| {
+                route.model == "gpt-5.5"
+                    && route.provider == "OpenAI-compatible"
+                    && route.api_method.starts_with("openai-compatible")
+            }),
+            "ccs should win over stale generic OpenAI-compatible gpt-5.5 routes: {routes:?}"
+        );
+        assert!(
+            !routes.iter().any(|route| !route.available
+                && matches!(route.provider.as_str(), "OpenAI" | "Anthropic")),
+            "unconfigured built-in placeholders should not pollute a direct ccs picker: {routes:?}"
+        );
+        assert!(
+            !routes.iter().any(|route| route.api_method == "openrouter"),
+            "ccs Responses profile must not leak OpenRouter routes: {routes:?}"
+        );
+
+        crate::config::Config::invalidate_cache();
+    });
+}
+
+#[test]
+fn default_named_responses_profile_exposes_openai_native_controls() {
+    with_clean_provider_test_env(|| {
+        let config_path = crate::config::Config::path().expect("config path");
+        std::fs::create_dir_all(config_path.parent().expect("config parent"))
+            .expect("create config parent");
+        std::fs::write(
+            &config_path,
+            r#"
+            [provider]
+            default_provider = "ccs"
+            default_model = "gpt-5.5"
+            openai_reasoning_effort = "low"
+            openai_service_tier = "off"
+            openai_native_compaction_threshold_tokens = 210000
+
+            [providers.ccs]
+            type = "openai-responses-api"
+            base_url = "http://127.0.0.1:5000/v1"
+            auth = "none"
+            default_model = "gpt-5.5"
+            requires_api_key = false
+
+            [[providers.ccs.models]]
+            id = "gpt-5.5"
+            context_window = 400000
+            "#,
+        )
+        .expect("write config");
+        crate::config::Config::invalidate_cache();
+
+        let provider = MultiProvider::new();
+        assert_eq!(
+            provider.active_provider(),
+            ActiveProvider::CustomOpenAiResponses
+        );
+        assert_eq!(
+            provider.available_efforts(),
+            vec!["none", "low", "medium", "high", "xhigh"]
+        );
+        assert_eq!(provider.reasoning_effort().as_deref(), Some("low"));
+        provider
+            .set_reasoning_effort("xhigh")
+            .expect("ccs Responses provider should accept native OpenAI effort");
+        assert_eq!(provider.reasoning_effort().as_deref(), Some("xhigh"));
+
+        assert_eq!(provider.available_service_tiers(), vec!["priority", "flex"]);
+        assert_eq!(provider.service_tier(), None);
+        provider
+            .set_service_tier("fast")
+            .expect("ccs Responses provider should accept native OpenAI fast mode");
+        assert_eq!(provider.service_tier().as_deref(), Some("priority"));
+
+        assert_eq!(provider.native_compaction_mode().as_deref(), Some("auto"));
+        assert_eq!(provider.native_compaction_threshold_tokens(), Some(210_000));
+        assert_eq!(provider.context_window(), 400_000);
+        assert!(provider.supports_compaction());
+        assert!(!provider.uses_jcode_compaction());
 
         crate::config::Config::invalidate_cache();
     });
@@ -343,6 +717,8 @@ fn test_multi_provider_with_cursor() -> MultiProvider {
         cursor: RwLock::new(Some(Arc::new(cursor::CursorCliProvider::new()))),
         bedrock: RwLock::new(None),
         openrouter: RwLock::new(None),
+        custom_openai_responses: RwLock::new(None),
+        custom_anthropic_messages: RwLock::new(None),
         active: RwLock::new(ActiveProvider::Cursor),
         use_claude_cli: false,
         startup_notices: RwLock::new(Vec::new()),

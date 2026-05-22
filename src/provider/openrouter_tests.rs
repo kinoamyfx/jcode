@@ -1,5 +1,6 @@
 use super::openrouter_sse_stream::OpenRouterStream;
 use super::*;
+use crate::provider::custom_openai_responses;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -250,6 +251,29 @@ fn named_openai_compatible_provider_exposes_static_models_as_routes() {
             && route.api_method == "openai-compatible:comtegra-test"
             && route.available
     }));
+}
+
+#[test]
+fn openrouter_named_provider_rejects_custom_protocol_profiles() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    let base = crate::config::NamedProviderConfig {
+        base_url: "https://llm.example.com/v1".to_string(),
+        auth: crate::config::NamedProviderAuth::None,
+        default_model: Some("model".to_string()),
+        ..Default::default()
+    };
+
+    let responses = crate::config::NamedProviderConfig {
+        provider_type: crate::config::NamedProviderType::OpenAiResponsesApi,
+        ..base.clone()
+    };
+    let messages = crate::config::NamedProviderConfig {
+        provider_type: crate::config::NamedProviderType::AnthropicMessagesApi,
+        ..base
+    };
+
+    assert!(OpenRouterProvider::new_named_openai_compatible("ccs", &responses).is_err());
+    assert!(OpenRouterProvider::new_named_openai_compatible("claude-gateway", &messages).is_err());
 }
 
 #[test]
@@ -573,6 +597,7 @@ fn make_provider() -> OpenRouterProvider {
         client: crate::provider::shared_http_client(),
         model: Arc::new(RwLock::new(DEFAULT_MODEL.to_string())),
         reasoning_effort: Arc::new(RwLock::new(None)),
+        service_tier: Arc::new(RwLock::new(None)),
         api_base: DEFAULT_API_BASE.to_string(),
         auth: ProviderAuth::AuthorizationBearer {
             token: "test".to_string(),
@@ -600,6 +625,7 @@ fn make_custom_compatible_provider() -> OpenRouterProvider {
         client: crate::provider::shared_http_client(),
         model: Arc::new(RwLock::new(DEFAULT_MODEL.to_string())),
         reasoning_effort: Arc::new(RwLock::new(None)),
+        service_tier: Arc::new(RwLock::new(None)),
         api_base: "https://compat.example.test/v1".to_string(),
         auth: ProviderAuth::AuthorizationBearer {
             token: "test".to_string(),
@@ -680,6 +706,14 @@ fn spawn_single_response_chat_server() -> (String, mpsc::Receiver<String>) {
 }
 
 fn spawn_single_response_responses_server() -> (String, mpsc::Receiver<String>) {
+    spawn_single_response_responses_server_with_body(
+        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\ndata: [DONE]\n\n",
+    )
+}
+
+fn spawn_single_response_responses_server_with_body(
+    body: &'static str,
+) -> (String, mpsc::Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake provider server");
     let addr = listener.local_addr().expect("fake provider addr");
     let (request_tx, request_rx) = mpsc::channel();
@@ -694,7 +728,6 @@ fn spawn_single_response_responses_server() -> (String, mpsc::Receiver<String>) 
         let request = String::from_utf8_lossy(&request[..n]).into_owned();
         let _ = request_tx.send(request);
 
-        let body = "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\ndata: [DONE]\n\n";
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             body.len(),
@@ -706,6 +739,18 @@ fn spawn_single_response_responses_server() -> (String, mpsc::Receiver<String>) 
     });
 
     (format!("http://{addr}/v1"), request_rx)
+}
+
+fn single_user_text_message(text: &str) -> Vec<Message> {
+    vec![Message {
+        role: Role::User,
+        content: vec![ContentBlock::Text {
+            text: text.to_string(),
+            cache_control: None,
+        }],
+        timestamp: None,
+        tool_duration_ms: None,
+    }]
 }
 
 #[test]
@@ -727,7 +772,7 @@ fn direct_deepseek_profile_exposes_max_reasoning_effort() {
 }
 
 #[test]
-fn named_responses_api_provider_posts_to_responses_endpoint() {
+fn custom_openai_responses_provider_posts_to_responses_endpoint() {
     let _lock = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp dir");
     let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
@@ -747,8 +792,11 @@ fn named_responses_api_provider_posts_to_responses_endpoint() {
         }],
         ..Default::default()
     };
-    let provider = OpenRouterProvider::new_named_openai_compatible("responses-gateway", &config)
-        .expect("provider");
+    let provider = custom_openai_responses::CustomOpenAiResponsesApiProvider::new_named(
+        "responses-gateway",
+        &config,
+    )
+    .expect("provider");
 
     let routes = provider.model_routes();
     assert!(routes.iter().any(|route| {
@@ -809,7 +857,7 @@ fn named_responses_api_provider_posts_to_responses_endpoint() {
 }
 
 #[test]
-fn named_responses_api_provider_sends_openai_responses_preferences() {
+fn custom_openai_responses_provider_sends_openai_responses_preferences() {
     let _lock = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp dir");
     let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
@@ -819,6 +867,8 @@ fn named_responses_api_provider_sends_openai_responses_preferences() {
         [provider]
         openai_reasoning_effort = "xhigh"
         openai_service_tier = "fast"
+        openai_native_compaction_threshold_tokens = 123456
+        prompt_cache_key = "jcode-test-cache-key"
         prompt_cache_retention = "24h"
         "#,
     )
@@ -839,7 +889,8 @@ fn named_responses_api_provider_sends_openai_responses_preferences() {
         ..Default::default()
     };
     let provider =
-        OpenRouterProvider::new_named_openai_compatible("ccs", &config).expect("provider");
+        custom_openai_responses::CustomOpenAiResponsesApiProvider::new_named("ccs", &config)
+            .expect("provider");
     let messages = vec![Message {
         role: Role::User,
         content: vec![ContentBlock::Text {
@@ -878,6 +929,255 @@ fn named_responses_api_provider_sends_openai_responses_preferences() {
     assert!(
         request.contains(r#""prompt_cache_retention":"24h""#),
         "request should enable extended prompt cache retention: {request}"
+    );
+    assert!(
+        request.contains(r#""prompt_cache_key":"jcode-test-cache-key""#),
+        "request should pass through the OpenAI prompt cache key: {request}"
+    );
+    assert!(
+        request
+            .contains(r#""context_management":[{"compact_threshold":123456,"type":"compaction"}]"#)
+            || request.contains(
+                r#""context_management":[{"type":"compaction","compact_threshold":123456}]"#
+            ),
+        "request should enable OpenAI native context management: {request}"
+    );
+    crate::config::Config::invalidate_cache();
+}
+
+#[test]
+fn custom_openai_responses_provider_exposes_native_effort_fast_and_compaction_controls() {
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    std::fs::write(
+        temp.path().join("config.toml"),
+        r#"
+        [provider]
+        openai_reasoning_effort = "low"
+        openai_service_tier = "off"
+        openai_native_compaction_threshold_tokens = 210000
+        "#,
+    )
+    .expect("write config");
+    crate::config::Config::invalidate_cache();
+
+    let config = crate::config::NamedProviderConfig {
+        provider_type: crate::config::NamedProviderType::OpenAiResponsesApi,
+        base_url: "http://127.0.0.1:5000/v1".to_string(),
+        auth: crate::config::NamedProviderAuth::None,
+        default_model: Some("gpt-5.5".to_string()),
+        models: vec![crate::config::NamedProviderModelConfig {
+            id: "gpt-5.5".to_string(),
+            context_window: Some(400_000),
+            input: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    let provider =
+        custom_openai_responses::CustomOpenAiResponsesApiProvider::new_named("ccs", &config)
+            .expect("provider");
+
+    assert_eq!(
+        provider.available_efforts(),
+        vec!["none", "low", "medium", "high", "xhigh"]
+    );
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("low"));
+    provider
+        .set_reasoning_effort("xhigh")
+        .expect("named Responses profile should accept OpenAI effort");
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("xhigh"));
+
+    assert_eq!(provider.available_service_tiers(), vec!["priority", "flex"]);
+    assert_eq!(provider.service_tier(), None);
+    provider
+        .set_service_tier("fast")
+        .expect("named Responses profile should accept fast mode");
+    assert_eq!(provider.service_tier().as_deref(), Some("priority"));
+    provider
+        .set_service_tier("off")
+        .expect("named Responses profile should disable fast mode");
+    assert_eq!(provider.service_tier(), None);
+
+    assert_eq!(provider.native_compaction_mode().as_deref(), Some("auto"));
+    assert_eq!(provider.native_compaction_threshold_tokens(), Some(210_000));
+    assert_eq!(provider.context_window(), 400_000);
+    assert!(provider.supports_compaction());
+    assert!(!provider.uses_jcode_compaction());
+    crate::config::Config::invalidate_cache();
+}
+
+#[test]
+fn custom_openai_responses_provider_prompt_cache_key_env_overrides_config() {
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    std::fs::write(
+        temp.path().join("config.toml"),
+        r#"
+        [provider]
+        prompt_cache_key = "config-cache-key"
+        "#,
+    )
+    .expect("write config");
+    let _cache_key = EnvVarGuard::set("JCODE_OPENAI_PROMPT_CACHE_KEY", "env-cache-key");
+    crate::config::Config::invalidate_cache();
+
+    let (api_base, request_rx) = spawn_single_response_responses_server();
+    let config = crate::config::NamedProviderConfig {
+        provider_type: crate::config::NamedProviderType::OpenAiResponsesApi,
+        base_url: api_base,
+        auth: crate::config::NamedProviderAuth::None,
+        default_model: Some("gpt-5.5".to_string()),
+        models: vec![crate::config::NamedProviderModelConfig {
+            id: "gpt-5.5".to_string(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let provider =
+        custom_openai_responses::CustomOpenAiResponsesApiProvider::new_named("ccs", &config)
+            .expect("provider");
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        let mut stream = provider
+            .complete(&single_user_text_message("hello"), &[], "system", None)
+            .await
+            .expect("fake responses request should start");
+        while let Some(event) = stream.next().await {
+            event.expect("stream event should parse");
+        }
+    });
+
+    let request = request_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("capture fake provider request");
+    assert!(
+        request.contains(r#""prompt_cache_key":"env-cache-key""#),
+        "env should override configured prompt cache key: {request}"
+    );
+    crate::config::Config::invalidate_cache();
+}
+
+#[test]
+fn custom_openai_responses_provider_tolerates_eof_after_output_delta() {
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    crate::config::Config::invalidate_cache();
+
+    let (api_base, request_rx) = spawn_single_response_responses_server_with_body(
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n",
+    );
+    let config = crate::config::NamedProviderConfig {
+        provider_type: crate::config::NamedProviderType::OpenAiResponsesApi,
+        base_url: api_base,
+        auth: crate::config::NamedProviderAuth::None,
+        default_model: Some("gpt-5.5".to_string()),
+        models: vec![crate::config::NamedProviderModelConfig {
+            id: "gpt-5.5".to_string(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let provider =
+        custom_openai_responses::CustomOpenAiResponsesApiProvider::new_named("ccs", &config)
+            .expect("provider");
+    let messages = single_user_text_message("hello");
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let (text, saw_message_end) = rt.block_on(async {
+        let mut stream = provider
+            .complete(&messages, &[], "system", None)
+            .await
+            .expect("fake responses request should start");
+        let mut text = String::new();
+        let mut saw_message_end = false;
+        while let Some(event) = stream.next().await {
+            match event.expect("stream event should parse") {
+                StreamEvent::TextDelta(delta) => text.push_str(&delta),
+                StreamEvent::MessageEnd { .. } => saw_message_end = true,
+                _ => {}
+            }
+        }
+        (text, saw_message_end)
+    });
+
+    assert_eq!(text, "hello");
+    assert!(
+        saw_message_end,
+        "Responses-compatible EOF after valid output should synthesize MessageEnd"
+    );
+    let request = request_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("capture fake provider request");
+    assert!(
+        request.starts_with("POST /v1/responses "),
+        "unexpected responses request: {request}"
+    );
+    crate::config::Config::invalidate_cache();
+}
+
+#[test]
+fn custom_openai_responses_provider_errors_on_empty_eof_before_completion() {
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    crate::config::Config::invalidate_cache();
+
+    let (api_base, request_rx) = spawn_single_response_responses_server_with_body("");
+    let config = crate::config::NamedProviderConfig {
+        provider_type: crate::config::NamedProviderType::OpenAiResponsesApi,
+        base_url: api_base,
+        auth: crate::config::NamedProviderAuth::None,
+        default_model: Some("gpt-5.5".to_string()),
+        models: vec![crate::config::NamedProviderModelConfig {
+            id: "gpt-5.5".to_string(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let provider =
+        custom_openai_responses::CustomOpenAiResponsesApiProvider::new_named("ccs", &config)
+            .expect("provider");
+    let messages = single_user_text_message("hello");
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let error = rt.block_on(async {
+        let mut stream = provider
+            .complete(&messages, &[], "system", None)
+            .await
+            .expect("fake responses request should start");
+        let mut error = None;
+        while let Some(event) = stream.next().await {
+            if let Err(err) = event {
+                error = Some(err.to_string());
+                break;
+            }
+        }
+        error.expect("empty EOF should produce an error")
+    });
+
+    assert!(
+        error.contains("stream ended before message completion marker"),
+        "unexpected error: {error}"
+    );
+    let request = request_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("capture fake provider request");
+    assert!(
+        request.starts_with("POST /v1/responses "),
+        "unexpected responses request: {request}"
     );
     crate::config::Config::invalidate_cache();
 }

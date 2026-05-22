@@ -64,6 +64,24 @@ impl MultiProvider {
             .clone()
     }
 
+    pub(super) fn custom_openai_responses_provider(
+        &self,
+    ) -> Option<Arc<custom_openai_responses::CustomOpenAiResponsesApiProvider>> {
+        self.custom_openai_responses
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub(super) fn custom_anthropic_messages_provider(
+        &self,
+    ) -> Option<Arc<custom_anthropic_messages::CustomAnthropicMessagesProvider>> {
+        self.custom_anthropic_messages
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
     pub(super) fn has_claude_runtime(&self) -> bool {
         self.anthropic_provider().is_some() || self.claude_provider().is_some()
     }
@@ -78,6 +96,12 @@ impl MultiProvider {
             ActiveProvider::Cursor => self.cursor_provider().is_some(),
             ActiveProvider::Bedrock => self.bedrock_provider().is_some(),
             ActiveProvider::OpenRouter => self.openrouter_provider().is_some(),
+            ActiveProvider::CustomOpenAiResponses => {
+                self.custom_openai_responses_provider().is_some()
+            }
+            ActiveProvider::CustomAnthropicMessages => {
+                self.custom_anthropic_messages_provider().is_some()
+            }
         }
     }
 

@@ -175,6 +175,9 @@ openai_reasoning_effort = "low"
 # Defaults to `priority` to match Codex /fast behavior for OpenAI OAuth
 # (higher speed, higher usage). Set to "off" to disable.
 openai_service_tier = "priority"
+# Optional OpenAI prompt cache routing key. Use the same value across sessions
+# that share a long stable prefix; leave unset for strict third-party gateways.
+# prompt_cache_key = "jcode-default"
 # OpenAI prompt cache retention override (in_memory|24h)
 # `24h` keeps cacheable prefixes warm across longer pauses.
 prompt_cache_retention = "24h"

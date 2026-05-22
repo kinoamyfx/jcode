@@ -40,7 +40,7 @@ use jcode_provider_openrouter::{
 use reqwest::Client;
 use reqwest::header::HeaderName;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -363,7 +363,49 @@ enum OpenAiCompatibleProtocol {
     ResponsesApi,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenAiResponsesNativeCompactionMode {
+    Auto,
+    Off,
+}
+
+impl OpenAiResponsesNativeCompactionMode {
+    fn from_config(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" | "disabled" | "none" => Self::Off,
+            "auto" | "explicit" | "manual" | "" => Self::Auto,
+            other => {
+                crate::logging::warn(&format!(
+                    "Unknown OpenAI Responses native compaction mode '{}'; using auto. Use: auto or off.",
+                    other
+                ));
+                Self::Auto
+            }
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Off => "off",
+        }
+    }
+}
+
 impl OpenAiCompatibleProtocol {
+    fn configured() -> Self {
+        match std::env::var("JCODE_OPENAI_COMPAT_PROTOCOL")
+            .ok()
+            .map(|value| value.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("responses" | "response" | "openai-responses-api" | "responses-api") => {
+                Self::ResponsesApi
+            }
+            _ => Self::ChatCompletions,
+        }
+    }
+
     fn api_method_prefix(self) -> &'static str {
         match self {
             Self::ChatCompletions => "openai-compatible",
@@ -752,6 +794,7 @@ pub struct OpenRouterProvider {
     client: Client,
     model: Arc<RwLock<String>>,
     reasoning_effort: Arc<RwLock<Option<String>>>,
+    service_tier: Arc<RwLock<Option<String>>>,
     api_base: String,
     auth: ProviderAuth,
     supports_provider_features: bool,
@@ -776,12 +819,32 @@ pub struct OpenRouterProvider {
 
 impl OpenRouterProvider {
     fn openai_responses_reasoning_effort_from_config() -> Option<String> {
-        let value = crate::config::config()
+        let raw = crate::config::config()
             .provider
             .openai_reasoning_effort
-            .as_deref()?
-            .trim()
-            .to_ascii_lowercase();
+            .clone()?;
+        Self::openai_responses_normalize_reasoning_effort(&raw)
+    }
+
+    fn openai_responses_service_tier_from_config() -> Option<String> {
+        let raw = crate::config::config()
+            .provider
+            .openai_service_tier
+            .clone()?;
+        match Self::openai_responses_normalize_service_tier(&raw) {
+            Ok(value) => value,
+            Err(err) => {
+                crate::logging::warn(&format!(
+                    "{}; ignoring configured service tier override",
+                    err
+                ));
+                None
+            }
+        }
+    }
+
+    fn openai_responses_normalize_reasoning_effort(raw: &str) -> Option<String> {
+        let value = raw.trim().to_ascii_lowercase();
         if value.is_empty() {
             return None;
         }
@@ -797,27 +860,19 @@ impl OpenRouterProvider {
         }
     }
 
-    fn openai_responses_service_tier_from_config() -> Option<String> {
-        let value = crate::config::config()
-            .provider
-            .openai_service_tier
-            .as_deref()?
-            .trim()
-            .to_ascii_lowercase();
+    fn openai_responses_normalize_service_tier(raw: &str) -> Result<Option<String>> {
+        let value = raw.trim().to_ascii_lowercase();
         if value.is_empty() {
-            return None;
+            return Ok(None);
         }
         match value.as_str() {
-            "fast" | "priority" => Some("priority".to_string()),
-            "flex" => Some("flex".to_string()),
-            "default" | "auto" | "none" | "off" => None,
-            other => {
-                crate::logging::warn(&format!(
-                    "Unsupported OpenAI Responses API service tier '{}'; expected priority|fast|flex|default|off. Ignoring override.",
-                    other
-                ));
-                None
-            }
+            "fast" | "priority" => Ok(Some("priority".to_string())),
+            "flex" => Ok(Some("flex".to_string())),
+            "default" | "auto" | "none" | "off" => Ok(None),
+            other => anyhow::bail!(
+                "Unsupported OpenAI Responses API service tier '{}'; expected priority|fast|flex|default|off",
+                other
+            ),
         }
     }
 
@@ -846,6 +901,45 @@ impl OpenRouterProvider {
 
         crate::provider::openai::OpenAIProvider::supports_extended_prompt_cache_retention(model)
             .then_some("24h".to_string())
+    }
+
+    fn openai_responses_prompt_cache_key() -> Option<String> {
+        std::env::var("JCODE_OPENAI_PROMPT_CACHE_KEY")
+            .ok()
+            .or_else(|| crate::config::config().provider.prompt_cache_key.clone())
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    }
+
+    fn openai_responses_native_compaction_mode() -> OpenAiResponsesNativeCompactionMode {
+        OpenAiResponsesNativeCompactionMode::from_config(
+            &crate::config::config()
+                .provider
+                .openai_native_compaction_mode,
+        )
+    }
+
+    fn openai_responses_native_compaction_threshold_tokens() -> usize {
+        crate::config::config()
+            .provider
+            .openai_native_compaction_threshold_tokens
+            .max(1000)
+    }
+
+    fn openai_responses_native_compaction_threshold_for_context_window(
+        context_window: usize,
+    ) -> Option<usize> {
+        (Self::openai_responses_native_compaction_mode()
+            != OpenAiResponsesNativeCompactionMode::Off)
+            .then(|| {
+                Self::openai_responses_native_compaction_threshold_tokens()
+                    .max(1000)
+                    .min(context_window.max(1000))
+            })
+    }
+
+    fn supports_openai_responses_controls(&self) -> bool {
+        self.protocol == OpenAiCompatibleProtocol::ResponsesApi
     }
 
     fn profile_supports_reasoning_effort(profile_id: Option<&str>) -> bool {
@@ -945,16 +1039,31 @@ impl OpenRouterProvider {
         if let Some(max_tokens) = self.max_tokens {
             request["max_output_tokens"] = serde_json::json!(max_tokens);
         }
-        if let Some(effort) = Self::openai_responses_reasoning_effort_from_config()
+        if let Some(effort) = self.reasoning_effort()
             && effort != "none"
         {
             request["reasoning"] = serde_json::json!({ "effort": effort });
         }
-        if let Some(service_tier) = Self::openai_responses_service_tier_from_config() {
+        if let Some(service_tier) = self.service_tier() {
             request["service_tier"] = serde_json::json!(service_tier);
         }
         if let Some(retention) = Self::openai_responses_prompt_cache_retention(&model) {
             request["prompt_cache_retention"] = serde_json::json!(retention);
+        }
+        if let Some(cache_key) = Self::openai_responses_prompt_cache_key() {
+            request["prompt_cache_key"] = serde_json::json!(cache_key);
+        }
+        if let Some(compact_threshold) =
+            Self::openai_responses_native_compaction_threshold_for_context_window(
+                self.context_window(),
+            )
+        {
+            request["context_management"] = json!([
+                {
+                    "type": "compaction",
+                    "compact_threshold": compact_threshold,
+                }
+            ]);
         }
 
         let (tx, rx) = mpsc::channel::<Result<StreamEvent>>(100);
@@ -982,6 +1091,17 @@ impl OpenRouterProvider {
         profile_name: &str,
         profile: &crate::config::NamedProviderConfig,
     ) -> Result<Self> {
+        if !matches!(
+            profile.provider_type,
+            crate::config::NamedProviderType::OpenAiCompatible
+                | crate::config::NamedProviderType::OpenRouter
+        ) {
+            anyhow::bail!(
+                "Provider profile '{}' is not an OpenAI-compatible/OpenRouter profile",
+                profile_name
+            );
+        }
+
         // The OpenRouter/OpenAI-compatible catalog cache helpers are currently
         // process-env scoped. Named provider profiles are constructed directly
         // in several CLI/TUI paths, so make sure their cache namespace is active
@@ -1050,6 +1170,7 @@ impl OpenRouterProvider {
             client: crate::provider::shared_http_client(),
             model: Arc::new(RwLock::new(model)),
             reasoning_effort: Arc::new(RwLock::new(None)),
+            service_tier: Arc::new(RwLock::new(None)),
             api_base,
             auth,
             supports_provider_features: matches!(
@@ -1067,15 +1188,7 @@ impl OpenRouterProvider {
             static_models,
             static_context_limits,
             send_openrouter_headers: false,
-            protocol: match profile.provider_type {
-                crate::config::NamedProviderType::OpenAiResponsesApi => {
-                    OpenAiCompatibleProtocol::ResponsesApi
-                }
-                crate::config::NamedProviderType::OpenAiCompatible
-                | crate::config::NamedProviderType::OpenRouter => {
-                    OpenAiCompatibleProtocol::ChatCompletions
-                }
-            },
+            protocol: OpenAiCompatibleProtocol::ChatCompletions,
             models_cache: Arc::new(RwLock::new(ModelsCache::default())),
             model_catalog_refresh: Arc::new(Mutex::new(ModelCatalogRefreshState::default())),
             provider_routing: Arc::new(RwLock::new(ProviderRouting::default())),
@@ -1179,7 +1292,16 @@ impl OpenRouterProvider {
         Ok(Self {
             client: crate::provider::shared_http_client(),
             model: Arc::new(RwLock::new(model)),
-            reasoning_effort: Arc::new(RwLock::new(None)),
+            reasoning_effort: Arc::new(RwLock::new(
+                (OpenAiCompatibleProtocol::configured() == OpenAiCompatibleProtocol::ResponsesApi)
+                    .then(Self::openai_responses_reasoning_effort_from_config)
+                    .flatten(),
+            )),
+            service_tier: Arc::new(RwLock::new(
+                (OpenAiCompatibleProtocol::configured() == OpenAiCompatibleProtocol::ResponsesApi)
+                    .then(Self::openai_responses_service_tier_from_config)
+                    .flatten(),
+            )),
             api_base,
             auth,
             supports_provider_features,
@@ -1189,7 +1311,7 @@ impl OpenRouterProvider {
             static_models,
             static_context_limits,
             send_openrouter_headers,
-            protocol: OpenAiCompatibleProtocol::ChatCompletions,
+            protocol: OpenAiCompatibleProtocol::configured(),
             models_cache: Arc::new(RwLock::new(ModelsCache::default())),
             model_catalog_refresh: Arc::new(Mutex::new(ModelCatalogRefreshState::default())),
             provider_routing: Arc::new(RwLock::new(provider_routing)),
@@ -1406,6 +1528,7 @@ impl OpenRouterProvider {
                 client,
                 model: Arc::new(RwLock::new(model_name.clone())),
                 reasoning_effort: Arc::new(RwLock::new(None)),
+                service_tier: Arc::new(RwLock::new(None)),
                 api_base,
                 auth,
                 supports_provider_features: true,

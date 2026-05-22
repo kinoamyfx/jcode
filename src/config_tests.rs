@@ -85,6 +85,10 @@ fn test_generated_default_config_uses_low_openai_reasoning_effort() {
         "generated default config should enable OpenAI fast mode"
     );
     assert!(
+        content.contains("# prompt_cache_key = \"jcode-default\""),
+        "generated default config should document the optional OpenAI prompt cache key"
+    );
+    assert!(
         content.contains("prompt_cache_retention = \"24h\""),
         "generated default config should enable extended prompt cache retention"
     );

@@ -573,9 +573,16 @@ pub(super) fn read_model_catalog(
             Ok(0) => anyhow::bail!("jcode server disconnected before loading model catalog"),
             Ok(_) => {
                 let value = parse_server_event_line(&line, "waiting for model catalog")?;
-                if value.get("type").and_then(Value::as_str) == Some("history")
-                    && value.get("id").and_then(Value::as_u64) == Some(request_id)
-                {
+                let event_type = value.get("type").and_then(Value::as_str);
+                let matching_model_catalog_response = match event_type {
+                    Some("history") => value.get("id").and_then(Value::as_u64) == Some(request_id),
+                    Some("available_models_updated") => {
+                        value.get("id").and_then(Value::as_u64) == Some(request_id)
+                            || !value.get("id").is_some_and(|id| id.is_u64())
+                    }
+                    _ => false,
+                };
+                if matching_model_catalog_response {
                     if let Some(event) = model_catalog_event_from_server_value(&value) {
                         send_desktop_event_ref(event_tx, event);
                         return Ok(());

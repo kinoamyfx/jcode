@@ -553,6 +553,14 @@ struct AutoProviderAvailability {
     has_gemini: bool,
     has_cursor: bool,
     has_openrouter: bool,
+    has_custom_openai_responses: bool,
+    has_custom_anthropic_messages: bool,
+}
+
+enum ConfigDefaultProviderAutoMatch {
+    CustomAnthropicMessages,
+    CustomOpenAiResponses,
+    OpenRouter,
 }
 
 impl AutoProviderAvailability {
@@ -564,10 +572,13 @@ impl AutoProviderAvailability {
             || self.has_gemini
             || self.has_cursor
             || self.has_openrouter
+            || self.has_custom_openai_responses
+            || self.has_custom_anthropic_messages
     }
 }
 
-fn maybe_enable_config_default_provider_for_auto() -> Result<bool> {
+fn maybe_enable_config_default_provider_for_auto() -> Result<Option<ConfigDefaultProviderAutoMatch>>
+{
     let cfg = crate::config::config();
     let Some(default_provider) = cfg
         .provider
@@ -576,25 +587,38 @@ fn maybe_enable_config_default_provider_for_auto() -> Result<bool> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return Ok(false);
+        return Ok(None);
     };
 
     if let Some(profile) =
         crate::provider_catalog::resolve_openai_compatible_profile_selection(default_provider)
     {
         apply_openai_compatible_profile_env(Some(profile));
-        return Ok(provider::openrouter::OpenRouterProvider::has_credentials());
+        return Ok(provider::openrouter::OpenRouterProvider::has_credentials()
+            .then_some(ConfigDefaultProviderAutoMatch::OpenRouter));
     }
 
-    if cfg.providers.contains_key(default_provider) {
+    if let Some(profile) = cfg.providers.get(default_provider) {
         crate::provider_catalog::apply_named_provider_profile_env_from_config(
             default_provider,
             cfg,
         )?;
-        return Ok(provider::openrouter::OpenRouterProvider::has_credentials());
+        return Ok(match profile.provider_type {
+            crate::config::NamedProviderType::AnthropicMessagesApi => {
+                Some(ConfigDefaultProviderAutoMatch::CustomAnthropicMessages)
+            }
+            crate::config::NamedProviderType::OpenAiResponsesApi => {
+                Some(ConfigDefaultProviderAutoMatch::CustomOpenAiResponses)
+            }
+            crate::config::NamedProviderType::OpenAiCompatible
+            | crate::config::NamedProviderType::OpenRouter => {
+                provider::openrouter::OpenRouterProvider::has_credentials()
+                    .then_some(ConfigDefaultProviderAutoMatch::OpenRouter)
+            }
+        });
     }
 
-    Ok(false)
+    Ok(None)
 }
 
 async fn detect_auto_provider_flags() -> AutoProviderAvailability {
@@ -607,6 +631,8 @@ async fn detect_auto_provider_flags() -> AutoProviderAvailability {
         has_gemini: auth_status.gemini == auth::AuthState::Available,
         has_cursor: auth_status.cursor == auth::AuthState::Available,
         has_openrouter: auth_status.openrouter == auth::AuthState::Available,
+        has_custom_openai_responses: false,
+        has_custom_anthropic_messages: false,
         auth_status,
     }
 }
@@ -1455,12 +1481,27 @@ async fn init_provider_with_options(
                 let profile = cfg.providers.get(&profile_name).ok_or_else(|| {
                     anyhow::anyhow!("Unknown provider profile '{}'", profile_name)
                 })?;
-                Arc::new(
-                    provider::openrouter::OpenRouterProvider::new_named_openai_compatible(
-                        &profile_name,
-                        profile,
-                    )?,
-                )
+                match profile.provider_type {
+                    crate::config::NamedProviderType::OpenAiResponsesApi => Arc::new(
+                        provider::custom_openai_responses::CustomOpenAiResponsesApiProvider::new_named(
+                            &profile_name,
+                            profile,
+                        )?,
+                    ),
+                    crate::config::NamedProviderType::AnthropicMessagesApi => Arc::new(
+                        provider::custom_anthropic_messages::CustomAnthropicMessagesProvider::new_named(
+                            &profile_name,
+                            profile,
+                        )?,
+                    ),
+                    crate::config::NamedProviderType::OpenAiCompatible
+                    | crate::config::NamedProviderType::OpenRouter => Arc::new(
+                        provider::openrouter::OpenRouterProvider::new_named_openai_compatible(
+                            &profile_name,
+                            profile,
+                        )?,
+                    ),
+                }
             } else {
                 Arc::new(provider::openrouter::OpenRouterProvider::new()?)
             }
@@ -1509,12 +1550,16 @@ async fn init_provider_with_options(
                 let mut has_gemini = availability.has_gemini;
                 let mut has_cursor = availability.has_cursor;
                 let mut has_openrouter = availability.has_openrouter;
+                let mut has_custom_openai_responses = availability.has_custom_openai_responses;
+                let mut has_custom_anthropic_messages = availability.has_custom_anthropic_messages;
                 let mut has_other_provider = has_claude
                     || has_copilot
                     || has_antigravity
                     || has_gemini
                     || has_cursor
-                    || has_openrouter;
+                    || has_openrouter
+                    || has_custom_openai_responses
+                    || has_custom_anthropic_messages;
 
                 if !has_openai {
                     has_openai = maybe_enable_legacy_codex_auth_for_auto(has_other_provider)?;
@@ -1525,7 +1570,9 @@ async fn init_provider_with_options(
                     || has_antigravity
                     || has_gemini
                     || has_cursor
-                    || has_openrouter;
+                    || has_openrouter
+                    || has_custom_openai_responses
+                    || has_custom_anthropic_messages;
 
                 if !has_claude {
                     has_claude =
@@ -1537,7 +1584,9 @@ async fn init_provider_with_options(
                     || has_antigravity
                     || has_gemini
                     || has_cursor
-                    || has_openrouter;
+                    || has_openrouter
+                    || has_custom_openai_responses
+                    || has_custom_anthropic_messages;
 
                 if !has_copilot {
                     has_copilot =
@@ -1549,7 +1598,9 @@ async fn init_provider_with_options(
                     || has_antigravity
                     || has_gemini
                     || has_cursor
-                    || has_openrouter;
+                    || has_openrouter
+                    || has_custom_openai_responses
+                    || has_custom_anthropic_messages;
 
                 if !has_gemini {
                     has_gemini =
@@ -1561,15 +1612,30 @@ async fn init_provider_with_options(
                     || has_antigravity
                     || has_gemini
                     || has_cursor
-                    || has_openrouter;
+                    || has_openrouter
+                    || has_custom_openai_responses
+                    || has_custom_anthropic_messages;
 
                 if !has_cursor {
                     has_cursor =
                         maybe_enable_cursor_auth_for_auto(has_other_provider && !has_cursor)?;
                 }
 
-                if !has_openrouter {
-                    has_openrouter = maybe_enable_config_default_provider_for_auto()?;
+                if !has_openrouter
+                    && !has_claude
+                    && !has_custom_openai_responses
+                    && !has_custom_anthropic_messages
+                {
+                    match maybe_enable_config_default_provider_for_auto()? {
+                        Some(ConfigDefaultProviderAutoMatch::CustomAnthropicMessages) => {
+                            has_custom_anthropic_messages = true
+                        }
+                        Some(ConfigDefaultProviderAutoMatch::CustomOpenAiResponses) => {
+                            has_custom_openai_responses = true
+                        }
+                        Some(ConfigDefaultProviderAutoMatch::OpenRouter) => has_openrouter = true,
+                        None => {}
+                    }
                 }
 
                 has_other_provider = has_openai
@@ -1578,7 +1644,9 @@ async fn init_provider_with_options(
                     || has_antigravity
                     || has_gemini
                     || has_cursor
-                    || has_openrouter;
+                    || has_openrouter
+                    || has_custom_openai_responses
+                    || has_custom_anthropic_messages;
 
                 if !has_openrouter {
                     has_openrouter = maybe_enable_external_api_key_auth_for_auto(
@@ -1595,6 +1663,8 @@ async fn init_provider_with_options(
                     has_gemini,
                     has_cursor,
                     has_openrouter,
+                    has_custom_openai_responses,
+                    has_custom_anthropic_messages,
                 };
                 crate::logging::info(&format!(
                     "[TIMING] auto_provider_bootstrap: detect={}ms, external_import={}, supplemental={}ms, final_has_any={}",

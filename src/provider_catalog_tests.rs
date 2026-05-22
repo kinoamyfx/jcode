@@ -433,6 +433,94 @@ fn named_provider_config_accepts_openai_compatible_spelling() {
 }
 
 #[test]
+fn named_provider_config_accepts_anthropic_messages_spelling() {
+    let cfg: crate::config::Config = toml::from_str(
+        r#"
+        [providers.claude-gateway]
+        type = "anthropic-messages-api"
+        base_url = "https://anthropic-gateway.example.com/v1"
+        auth = "header"
+        auth_header = "x-api-key"
+        api_key_env = "CLAUDE_GATEWAY_API_KEY"
+        default_model = "claude-sonnet-4-6"
+
+        [[providers.claude-gateway.models]]
+        id = "claude-sonnet-4-6"
+        context_window = 200000
+        "#,
+    )
+    .expect("config should parse");
+
+    let profile = cfg.providers.get("claude-gateway").expect("profile");
+    assert_eq!(
+        profile.provider_type,
+        crate::config::NamedProviderType::AnthropicMessagesApi
+    );
+    assert_eq!(profile.base_url, "https://anthropic-gateway.example.com/v1");
+    assert_eq!(profile.auth, crate::config::NamedProviderAuth::Header);
+    assert_eq!(profile.auth_header.as_deref(), Some("x-api-key"));
+}
+
+#[test]
+fn named_provider_config_accepts_openai_responses_camel_case_profile_fields() {
+    let cfg: crate::config::Config = toml::from_str(
+        r#"
+        [providers.responses-gateway]
+        type = "openai-responses-api"
+        baseUrl = "https://responses.example.com/v1"
+        auth = "bearer"
+        apiKey = "sk-inline-responses"
+        model = "gpt-5.5"
+        "#,
+    )
+    .expect("config should parse");
+
+    let profile = cfg.providers.get("responses-gateway").expect("profile");
+    assert_eq!(
+        profile.provider_type,
+        crate::config::NamedProviderType::OpenAiResponsesApi
+    );
+    assert_eq!(profile.base_url, "https://responses.example.com/v1");
+    assert_eq!(profile.api_key.as_deref(), Some("sk-inline-responses"));
+    assert_eq!(profile.default_model.as_deref(), Some("gpt-5.5"));
+}
+
+#[test]
+fn named_provider_config_accepts_anthropic_messages_camel_case_profile_fields() {
+    let cfg: crate::config::Config = toml::from_str(
+        r#"
+        [providers.claude-gateway]
+        type = "anthropic-messages-api"
+        baseUrl = "https://anthropic-gateway.example.com/v1"
+        auth = "header"
+        authHeader = "x-api-key"
+        apiKey = "sk-inline-anthropic"
+        apiKeyEnv = "CLAUDE_GATEWAY_API_KEY"
+        envFile = "claude-gateway.env"
+        model = "claude-sonnet-4-6"
+        requiresApiKey = true
+        "#,
+    )
+    .expect("config should parse");
+
+    let profile = cfg.providers.get("claude-gateway").expect("profile");
+    assert_eq!(
+        profile.provider_type,
+        crate::config::NamedProviderType::AnthropicMessagesApi
+    );
+    assert_eq!(profile.base_url, "https://anthropic-gateway.example.com/v1");
+    assert_eq!(profile.auth_header.as_deref(), Some("x-api-key"));
+    assert_eq!(profile.api_key.as_deref(), Some("sk-inline-anthropic"));
+    assert_eq!(
+        profile.api_key_env.as_deref(),
+        Some("CLAUDE_GATEWAY_API_KEY")
+    );
+    assert_eq!(profile.env_file.as_deref(), Some("claude-gateway.env"));
+    assert_eq!(profile.default_model.as_deref(), Some("claude-sonnet-4-6"));
+    assert_eq!(profile.requires_api_key, Some(true));
+}
+
+#[test]
 fn named_provider_profile_reports_malformed_config_instead_of_unknown_profile() {
     let _lock = crate::storage::lock_test_env();
     let previous_home = std::env::var_os("JCODE_HOME");
@@ -480,6 +568,75 @@ fn named_provider_profile_reports_malformed_config_instead_of_unknown_profile() 
         crate::env::remove_var("JCODE_HOME");
     }
     crate::config::Config::invalidate_cache();
+}
+
+#[test]
+fn named_provider_profile_maps_anthropic_messages_runtime_env() {
+    let _lock = crate::storage::lock_test_env();
+    let _guard = EnvGuard::save(&[
+        "JCODE_ANTHROPIC_API_BASE",
+        "JCODE_ANTHROPIC_API_KEY_NAME",
+        "JCODE_ANTHROPIC_ENV_FILE",
+        "JCODE_ANTHROPIC_AUTH_HEADER",
+        "JCODE_ANTHROPIC_AUTH_HEADER_NAME",
+        "JCODE_ANTHROPIC_MODEL",
+        "JCODE_ANTHROPIC_STATIC_MODELS",
+        "JCODE_NAMED_PROVIDER_PROFILE",
+    ]);
+
+    let cfg: crate::config::Config = toml::from_str(
+        r#"
+        [providers.claude-gateway]
+        type = "anthropic-messages-api"
+        base_url = "https://anthropic-gateway.example.com/v1/"
+        auth = "header"
+        auth_header = "x-api-key"
+        api_key_env = "CLAUDE_GATEWAY_API_KEY"
+        env_file = "provider-claude-gateway.env"
+        default_model = "claude-sonnet-4-6"
+
+        [[providers.claude-gateway.models]]
+        id = "claude-sonnet-4-6"
+        "#,
+    )
+    .expect("config should parse");
+
+    apply_named_provider_profile_env_from_config("claude-gateway", &cfg).expect("apply profile");
+
+    assert_eq!(
+        std::env::var("JCODE_ANTHROPIC_API_BASE").ok().as_deref(),
+        Some("https://anthropic-gateway.example.com/v1")
+    );
+    assert_eq!(
+        std::env::var("JCODE_ANTHROPIC_API_KEY_NAME")
+            .ok()
+            .as_deref(),
+        Some("CLAUDE_GATEWAY_API_KEY")
+    );
+    assert_eq!(
+        std::env::var("JCODE_ANTHROPIC_ENV_FILE").ok().as_deref(),
+        Some("provider-claude-gateway.env")
+    );
+    assert_eq!(
+        std::env::var("JCODE_ANTHROPIC_AUTH_HEADER").ok().as_deref(),
+        Some("api-key")
+    );
+    assert_eq!(
+        std::env::var("JCODE_ANTHROPIC_AUTH_HEADER_NAME")
+            .ok()
+            .as_deref(),
+        Some("x-api-key")
+    );
+    assert_eq!(
+        std::env::var("JCODE_ANTHROPIC_MODEL").ok().as_deref(),
+        Some("claude-sonnet-4-6")
+    );
+    assert_eq!(
+        std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+            .ok()
+            .as_deref(),
+        Some("claude-gateway")
+    );
 }
 
 #[test]

@@ -95,6 +95,43 @@ fn test_parse_openai_response_incomplete_emits_message_end_with_reason() {
 }
 
 #[test]
+fn test_parse_openai_response_error_summarizes_json_wrapped_html() {
+    let data = r#"{
+        "type":"response.failed",
+        "response":{
+            "error":{
+                "type":"upstream_error",
+                "message":"<!DOCTYPE html><html><head><title>Bad gateway</title></head><body><h1>Bad gateway</h1><p>Error code: 502</p><p>Ray ID: abc123</p><span>sub2api.funopc.dev</span><footer>cloudflare</footer></body></html>"
+            }
+        }
+    }"#;
+    let mut saw_text_delta = false;
+    let mut streaming_tool_calls = HashMap::new();
+    let mut completed_tool_items = HashSet::new();
+    let mut pending = VecDeque::new();
+
+    let event = parse_openai_response_event(
+        data,
+        &mut saw_text_delta,
+        &mut streaming_tool_calls,
+        &mut completed_tool_items,
+        &mut pending,
+    )
+    .expect("expected stream error");
+    let message = match event {
+        StreamEvent::Error { message, .. } => message,
+        other => panic!("expected Error, got {:?}", other),
+    };
+
+    assert!(message.contains("upstream_error"), "{message}");
+    assert!(message.contains("upstream returned HTML error page"), "{message}");
+    assert!(message.contains("Cloudflare 502 Bad Gateway"), "{message}");
+    assert!(message.contains("host sub2api.funopc.dev"), "{message}");
+    assert!(!message.contains("<!DOCTYPE"), "{message}");
+    assert!(!message.contains("<html"), "{message}");
+}
+
+#[test]
 fn test_parse_openai_response_function_call_arguments_streaming() {
     let mut saw_text_delta = false;
     let mut streaming_tool_calls = HashMap::new();

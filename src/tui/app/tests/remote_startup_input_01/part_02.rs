@@ -18,6 +18,7 @@ fn test_handle_server_event_available_models_updated_replaces_remote_model_catal
 
     app.handle_server_event(
         crate::protocol::ServerEvent::AvailableModelsUpdated {
+            id: 0,
             provider_name: Some("OpenAI".to_string()),
             provider_model: Some("new-model".to_string()),
             available_models: vec!["new-model".to_string(), "second-model".to_string()],
@@ -43,6 +44,159 @@ fn test_handle_server_event_available_models_updated_replaces_remote_model_catal
     assert!(app.remote_model_options[0].available);
     assert_eq!(app.remote_provider_name.as_deref(), Some("OpenAI"));
     assert_eq!(app.remote_provider_model.as_deref(), Some("new-model"));
+}
+
+#[test]
+fn test_available_models_updated_preserves_remote_runtime_controls() {
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+
+    app.is_remote = true;
+    app.remote_reasoning_effort = Some("xhigh".to_string());
+    app.remote_service_tier = Some("priority".to_string());
+    app.remote_compaction_mode = Some(crate::config::CompactionMode::Semantic);
+
+    app.handle_server_event(
+        crate::protocol::ServerEvent::AvailableModelsUpdated {
+            id: 0,
+            provider_name: Some("ccsa".to_string()),
+            provider_model: Some("gemini-3.5-flash".to_string()),
+            available_models: vec!["gemini-3.5-flash".to_string()],
+            available_model_routes: Vec::new(),
+        },
+        &mut remote,
+    );
+
+    assert_eq!(app.remote_reasoning_effort.as_deref(), Some("xhigh"));
+    assert_eq!(app.remote_service_tier.as_deref(), Some("priority"));
+    assert_eq!(
+        app.remote_compaction_mode,
+        Some(crate::config::CompactionMode::Semantic)
+    );
+}
+
+#[test]
+fn test_available_models_updated_refreshes_open_remote_model_picker() {
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+
+    app.is_remote = true;
+    app.remote_provider_name = Some("ccsa".to_string());
+    app.remote_provider_model = Some("gemini-3.5-flash".to_string());
+    app.remote_available_entries = vec![
+        "gemini-3.5-flash".to_string(),
+        "kimi-for-coding".to_string(),
+    ];
+    app.remote_model_options = vec![
+        crate::provider::ModelRoute {
+            model: "gemini-3.5-flash".to_string(),
+            provider: "ccsa".to_string(),
+            api_method: "anthropic-messages-api:ccsa".to_string(),
+            available: true,
+            detail: "http://127.0.0.1:5000/v1 · messages".to_string(),
+            cheapness: None,
+        },
+        crate::provider::ModelRoute {
+            model: "kimi-for-coding".to_string(),
+            provider: "Kimi Code".to_string(),
+            api_method: "openai-compatible:kimi".to_string(),
+            available: true,
+            detail: "https://api.kimi.com/coding/v1".to_string(),
+            cheapness: None,
+        },
+    ];
+
+    app.open_model_picker();
+    assert!(
+        app.inline_interactive_state
+            .as_ref()
+            .expect("model picker should be open")
+            .entries
+            .iter()
+            .all(|entry| entry.name != "gpt-5.5"),
+        "test setup should start with a stale picker that does not show ccs"
+    );
+
+    app.handle_server_event(
+        crate::protocol::ServerEvent::AvailableModelsUpdated {
+            id: 0,
+            provider_name: Some("ccsa".to_string()),
+            provider_model: Some("gemini-3.5-flash".to_string()),
+            available_models: vec![
+                "gemini-3.5-flash".to_string(),
+                "gpt-5.5".to_string(),
+                "kimi-for-coding".to_string(),
+            ],
+            available_model_routes: vec![
+                crate::provider::ModelRoute {
+                    model: "gemini-3.5-flash".to_string(),
+                    provider: "ccsa".to_string(),
+                    api_method: "anthropic-messages-api:ccsa".to_string(),
+                    available: true,
+                    detail: "http://127.0.0.1:5000/v1 · messages".to_string(),
+                    cheapness: None,
+                },
+                crate::provider::ModelRoute {
+                    model: "gpt-5.5".to_string(),
+                    provider: "ccs".to_string(),
+                    api_method: "openai-responses-api:ccs".to_string(),
+                    available: true,
+                    detail: "http://127.0.0.1:5000/v1 · responses".to_string(),
+                    cheapness: None,
+                },
+                crate::provider::ModelRoute {
+                    model: "kimi-for-coding".to_string(),
+                    provider: "Kimi Code".to_string(),
+                    api_method: "openai-compatible:kimi".to_string(),
+                    available: true,
+                    detail: "https://api.kimi.com/coding/v1".to_string(),
+                    cheapness: None,
+                },
+            ],
+        },
+        &mut remote,
+    );
+
+    let picker = app
+        .inline_interactive_state
+        .as_ref()
+        .expect("model picker should stay open");
+    let ccs_entry = picker
+        .entries
+        .iter()
+        .find(|entry| entry.name == "gpt-5.5")
+        .expect("open picker should refresh to include ccs route");
+    assert!(ccs_entry.options.iter().any(|route| {
+        route.provider == "ccs" && route.api_method == "openai-responses-api:ccs"
+    }));
+}
+
+#[test]
+fn test_remote_compact_mode_command_updates_local_status_before_ack() {
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+
+    app.is_remote = true;
+    app.input = "/compact mode semantic".to_string();
+    app.cursor_pos = app.input.len();
+
+    rt.block_on(app.handle_remote_key(KeyCode::Enter, KeyModifiers::empty(), &mut remote))
+        .expect("remote compact mode command should send request");
+
+    assert_eq!(
+        app.remote_compaction_mode,
+        Some(crate::config::CompactionMode::Semantic)
+    );
+    assert_eq!(
+        app.status_notice(),
+        Some("Compaction: semantic (will apply)".to_string())
+    );
 }
 
 #[test]
@@ -129,6 +283,7 @@ fn test_remote_available_models_updated_after_refresh_shows_summary_and_updates_
 
     app.handle_server_event(
         crate::protocol::ServerEvent::AvailableModelsUpdated {
+            id: 0,
             provider_name: None,
             provider_model: None,
             available_models: vec!["old-model".to_string(), "new-model".to_string()],

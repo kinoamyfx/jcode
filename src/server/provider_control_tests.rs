@@ -112,6 +112,13 @@ impl Provider for AuthChangeMockProvider {
         Ok(())
     }
 
+    fn context_window(&self) -> usize {
+        match self.model().as_str() {
+            "large-window-model" => 800_000,
+            _ => 200_000,
+        }
+    }
+
     fn model_routes(&self) -> Vec<ModelRoute> {
         let provider = self.state.route_provider.read().unwrap().clone();
         let api_method = self.state.route_api_method.read().unwrap().clone();
@@ -142,25 +149,39 @@ impl Provider for AuthChangeMockProvider {
 
 fn lock_env() -> StdMutexGuard<'static, ()> {
     static LOCK: OnceLock<StdMutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| StdMutex::new(())).lock().unwrap()
+    LOCK.get_or_init(|| StdMutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 struct EnvGuard {
     saved: Vec<(&'static str, Option<String>)>,
+    _temp_home: tempfile::TempDir,
     _lock: StdMutexGuard<'static, ()>,
 }
 
 impl EnvGuard {
     fn save(keys: &[&'static str]) -> Self {
         let lock = lock_env();
+        let mut keys = keys.to_vec();
+        if !keys.contains(&"JCODE_HOME") {
+            keys.push("JCODE_HOME");
+        }
         let saved = keys
             .iter()
             .map(|key| (*key, std::env::var(key).ok()))
             .collect();
-        for key in keys {
+        for key in &keys {
             crate::env::remove_var(key);
         }
-        Self { saved, _lock: lock }
+        let temp_home = tempfile::tempdir().expect("tempdir");
+        crate::env::set_var("JCODE_HOME", temp_home.path());
+        crate::config::Config::invalidate_cache();
+        Self {
+            saved,
+            _temp_home: temp_home,
+            _lock: lock,
+        }
     }
 }
 
@@ -173,7 +194,16 @@ impl Drop for EnvGuard {
                 crate::env::remove_var(key);
             }
         }
+        crate::config::Config::invalidate_cache();
     }
+}
+
+fn write_test_config_in_current_home(content: &str) {
+    let config_path = crate::config::Config::path().expect("config path");
+    std::fs::create_dir_all(config_path.parent().expect("config parent"))
+        .expect("create config parent");
+    std::fs::write(config_path, content).expect("write config");
+    crate::config::Config::invalidate_cache();
 }
 
 #[tokio::test]
@@ -218,6 +248,7 @@ async fn notify_auth_changed_emits_available_models_updated_after_provider_updat
                 saw_done = true;
             }
             ServerEvent::AvailableModelsUpdated {
+                id: _,
                 provider_name,
                 provider_model,
                 available_models,
@@ -275,6 +306,176 @@ async fn notify_auth_changed_emits_available_models_updated_after_provider_updat
             .contains("Selected model: `logged-in-model`")
     );
     assert!(final_activity.message.contains("Use `/model`"));
+}
+
+#[tokio::test]
+async fn available_models_updated_includes_static_named_provider_routes() {
+    let _guard = EnvGuard::save(&[
+        "JCODE_HOME",
+        "JCODE_NAMED_PROVIDER_PROFILE",
+        "JCODE_PROVIDER_PROFILE_ACTIVE",
+        "JCODE_PROVIDER_PROFILE_NAME",
+    ]);
+    write_test_config_in_current_home(
+        r#"
+        [providers.ccsa]
+        type = "anthropic-messages-api"
+        base_url = "http://127.0.0.1:5000/v1"
+        auth = "none"
+        default_model = "claude-sonnet-4-6"
+        requires_api_key = false
+
+        [[providers.ccsa.models]]
+        id = "claude-sonnet-4-6"
+        "#,
+    );
+    let provider: Arc<dyn Provider> = Arc::new(AuthChangeMockProvider::new());
+    let registry = Registry::empty();
+    let agent = Arc::new(Mutex::new(Agent::new(provider, registry)));
+
+    let ServerEvent::AvailableModelsUpdated {
+        available_models,
+        available_model_routes,
+        ..
+    } = available_models_updated_event(&agent).await
+    else {
+        panic!("expected AvailableModelsUpdated");
+    };
+
+    assert!(
+        available_models
+            .iter()
+            .any(|model| model == "claude-sonnet-4-6"),
+        "static named provider model missing from available_models: {available_models:?}"
+    );
+    assert!(
+        available_model_routes.iter().any(|route| {
+            route.model == "claude-sonnet-4-6"
+                && route.provider == "ccsa"
+                && route.api_method == "anthropic-messages-api:ccsa"
+                && route.available
+        }),
+        "static named provider route missing from AvailableModelsUpdated: {available_model_routes:?}"
+    );
+}
+
+#[tokio::test]
+async fn available_models_updated_push_events_do_not_claim_request_id() {
+    let _guard = EnvGuard::save(&[]);
+    let provider: Arc<dyn Provider> = Arc::new(AuthChangeMockProvider::new());
+    let registry = Registry::empty();
+    let agent = Arc::new(Mutex::new(Agent::new(provider, registry)));
+
+    let ServerEvent::AvailableModelsUpdated { id, .. } =
+        available_models_updated_event(&agent).await
+    else {
+        panic!("expected AvailableModelsUpdated");
+    };
+
+    assert_eq!(id, 0);
+}
+
+#[tokio::test]
+async fn set_model_emits_fresh_available_models_snapshot() {
+    let _guard = EnvGuard::save(&[]);
+    let provider: Arc<dyn Provider> = Arc::new(AuthChangeMockProvider::new());
+    let registry = Registry::empty();
+    let agent = Arc::new(Mutex::new(Agent::new(provider, registry)));
+    let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel();
+
+    handle_set_model(99, "fresh-model".to_string(), &agent, &client_event_tx).await;
+
+    let mut saw_model_changed = false;
+    let mut saw_models = false;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let event = tokio::time::timeout(remaining, client_event_rx.recv())
+            .await
+            .expect("receive server event before timeout")
+            .expect("channel open");
+        match event {
+            ServerEvent::ModelChanged {
+                id,
+                model,
+                provider_name,
+                error,
+            } => {
+                assert_eq!(id, 99);
+                assert_eq!(model, "fresh-model");
+                assert_eq!(provider_name.as_deref(), Some("mock-auth"));
+                assert_eq!(error, None);
+                saw_model_changed = true;
+            }
+            ServerEvent::AvailableModelsUpdated {
+                id: _,
+                provider_name,
+                provider_model,
+                available_models,
+                available_model_routes,
+            } => {
+                assert_eq!(provider_name.as_deref(), Some("mock-auth"));
+                assert_eq!(provider_model.as_deref(), Some("fresh-model"));
+                assert!(
+                    available_models.iter().any(|model| model == "fresh-model"),
+                    "fresh selected model missing from available_models: {available_models:?}"
+                );
+                assert!(
+                    available_model_routes
+                        .iter()
+                        .any(|route| route.model == "fresh-model"
+                            && route.provider == "MockAuth"
+                            && route.api_method == "mock-auth"),
+                    "fresh selected model route missing: {available_model_routes:?}"
+                );
+                saw_models = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    assert!(saw_model_changed, "expected ModelChanged event");
+    assert!(saw_models, "expected fresh AvailableModelsUpdated event");
+}
+
+#[tokio::test]
+async fn set_model_updates_compaction_budget_from_provider_context_window() {
+    let _guard = EnvGuard::save(&[]);
+    let provider: Arc<dyn Provider> = Arc::new(AuthChangeMockProvider::new());
+    let registry = Registry::empty();
+    let agent = Arc::new(Mutex::new(Agent::new(provider, registry)));
+    let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel();
+
+    let compaction = {
+        let agent_guard = agent.lock().await;
+        agent_guard.compaction_for_tests()
+    };
+    assert_eq!(compaction.read().await.token_budget(), 200_000);
+
+    handle_set_model(
+        100,
+        "large-window-model".to_string(),
+        &agent,
+        &client_event_tx,
+    )
+    .await;
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let event = tokio::time::timeout(remaining, client_event_rx.recv())
+            .await
+            .expect("receive server event before timeout")
+            .expect("channel open");
+        if let ServerEvent::ModelChanged { id, error, .. } = event {
+            assert_eq!(id, 100);
+            assert_eq!(error, None);
+            break;
+        }
+    }
+
+    assert_eq!(compaction.read().await.token_budget(), 800_000);
 }
 
 #[tokio::test]
@@ -398,6 +599,7 @@ async fn notify_auth_changed_with_azure_hint_applies_runtime_model_without_compl
                 saw_done = true;
             }
             ServerEvent::AvailableModelsUpdated {
+                id: _,
                 provider_model,
                 available_models,
                 ..
@@ -1095,6 +1297,7 @@ async fn notify_auth_changed_switches_only_current_session_model() {
         {
             let peer_snapshot = available_models_updated_event(&peer_agent).await;
             let ServerEvent::AvailableModelsUpdated {
+                id: _,
                 provider_name,
                 provider_model,
                 available_model_routes,
@@ -1154,6 +1357,7 @@ async fn refresh_models_emits_available_models_updated_after_prefetch() {
                 saw_done = true;
             }
             ServerEvent::AvailableModelsUpdated {
+                id: _,
                 provider_name,
                 provider_model,
                 available_models,

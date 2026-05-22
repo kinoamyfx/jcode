@@ -402,6 +402,62 @@ fn prepare_visible_spawn_session_prefers_parent_provider_key_over_model_guess() 
     crate::env::remove_var("JCODE_HOME");
 }
 
+#[test]
+fn provider_key_for_spawn_model_ignores_stale_parent_provider_key_for_configured_default_model() {
+    let _guard = crate::storage::lock_test_env();
+    let temp_home = tempfile::TempDir::new().expect("temp home");
+    crate::env::set_var("JCODE_HOME", temp_home.path());
+    let config_path = crate::config::Config::path().expect("config path");
+    std::fs::create_dir_all(config_path.parent().expect("config parent"))
+        .expect("create config parent");
+    std::fs::write(
+        &config_path,
+        r#"
+        [provider]
+        default_provider = "ccs"
+        default_model = "gpt-5.5"
+
+        [providers.ccs]
+        type = "openai-responses-api"
+        base_url = "http://127.0.0.1:5000/v1"
+        auth = "none"
+        default_model = "gpt-5.5"
+        requires_api_key = false
+
+        [[providers.ccs.models]]
+        id = "gpt-5.5"
+
+        [providers.ccsa]
+        type = "anthropic-messages-api"
+        base_url = "http://127.0.0.1:5000/v1"
+        auth = "none"
+        default_model = "claude-opus-4-6"
+        requires_api_key = false
+
+        [[providers.ccsa.models]]
+        id = "claude-opus-4-6"
+        "#,
+    )
+    .expect("write config");
+    crate::config::Config::invalidate_cache();
+
+    assert_eq!(
+        super::provider_key_for_spawn_model(Some("gpt-5.5"), Some("ccsa")).as_deref(),
+        Some("ccs")
+    );
+    assert_eq!(
+        super::provider_key_for_spawn_model(Some("claude-opus-4-6"), Some("ccsa")).as_deref(),
+        Some("ccsa")
+    );
+    assert_eq!(
+        super::provider_key_for_spawn_model(Some("ccsa:claude-opus-4-6"), Some("ccs")).as_deref(),
+        Some("ccsa")
+    );
+
+    crate::config::Config::invalidate_cache();
+    crate::env::remove_var("JCODE_HOME");
+}
+
 #[tokio::test]
 async fn spawn_bootstraps_coordinator_when_swarm_has_none() {
     let swarm_members = Arc::new(RwLock::new(HashMap::new()));

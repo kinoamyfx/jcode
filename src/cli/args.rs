@@ -32,6 +32,8 @@ pub(crate) enum ProviderProtocolArg {
     Chat,
     /// Use the OpenAI Responses API (`/responses`)
     Responses,
+    /// Use the Anthropic Messages API (`/messages`)
+    AnthropicMessages,
 }
 
 #[derive(Parser, Debug)]

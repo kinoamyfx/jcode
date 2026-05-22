@@ -55,6 +55,107 @@ impl App {
             .filter(|provider| !provider.is_empty())
     }
 
+    fn configured_named_provider_profile_name(hint: &str) -> Option<String> {
+        let hint = hint.trim();
+        if hint.is_empty() {
+            return None;
+        }
+
+        let cfg = crate::config::config();
+        cfg.providers
+            .keys()
+            .find(|name| name.eq_ignore_ascii_case(hint))
+            .cloned()
+    }
+
+    fn configured_named_provider_matches_model(profile_name: &str, model: Option<&str>) -> bool {
+        let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) else {
+            return true;
+        };
+
+        let cfg = crate::config::config();
+        let Some(profile) = cfg.providers.get(profile_name) else {
+            return false;
+        };
+        if profile
+            .default_model
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|default_model| default_model.eq_ignore_ascii_case(model))
+        {
+            return true;
+        }
+        if profile.models.is_empty() {
+            return true;
+        }
+        profile
+            .models
+            .iter()
+            .any(|candidate| candidate.id.trim().eq_ignore_ascii_case(model))
+    }
+
+    pub(crate) fn configured_named_provider_hint_for_model(
+        &self,
+        model: Option<&str>,
+    ) -> Option<String> {
+        let configured = self.configured_remote_provider_hint()?;
+        if let Some(profile_name) = Self::configured_named_provider_profile_name(&configured) {
+            return Self::configured_named_provider_matches_model(&profile_name, model)
+                .then_some(profile_name);
+        }
+
+        None
+    }
+
+    fn remote_provider_hint_allows_configured_profile_override(provider: &str) -> bool {
+        let provider = provider.trim().to_ascii_lowercase();
+        matches!(
+            provider.as_str(),
+            "openrouter"
+                | "openai"
+                | "anthropic"
+                | "claude"
+                | "gemini"
+                | "copilot"
+                | "cursor"
+                | "bedrock"
+                | "aws-bedrock"
+                | "antigravity"
+                | "customopenairesponses"
+                | "custom-openai-responses"
+                | "customanthropicmessages"
+                | "custom-anthropic-messages"
+        )
+    }
+
+    pub(crate) fn remote_provider_hint_for_model(&self, model: Option<&str>) -> Option<String> {
+        let configured_named = self.configured_named_provider_hint_for_model(model);
+        if let Some(provider) = self
+            .remote_provider_name
+            .as_ref()
+            .map(|provider| provider.trim())
+            .filter(|provider| !provider.is_empty())
+        {
+            if let Some(profile_name) = Self::configured_named_provider_profile_name(provider) {
+                return if Self::configured_named_provider_matches_model(&profile_name, model) {
+                    Some(profile_name)
+                } else {
+                    configured_named.or_else(|| Some(provider.to_string()))
+                };
+            }
+
+            if let Some(profile_name) = configured_named
+                && Self::remote_provider_hint_allows_configured_profile_override(provider)
+            {
+                return Some(profile_name);
+            }
+
+            return Some(provider.to_string());
+        }
+
+        configured_named.or_else(|| self.configured_remote_provider_hint())
+    }
+
     fn configured_remote_model_hint(&self) -> Option<String> {
         Self::sanitize_remote_model_hint(
             std::env::var("JCODE_MODEL")
@@ -63,13 +164,13 @@ impl App {
         )
     }
 
-    fn effective_remote_provider_model(&self) -> Option<String> {
+    pub(crate) fn effective_remote_provider_model(&self) -> Option<String> {
         Self::sanitize_remote_model_hint(self.remote_provider_model.clone())
             .or_else(|| Self::sanitize_remote_model_hint(self.session.model.clone()))
             .or_else(|| self.configured_remote_model_hint())
     }
 
-    fn remote_header_provider_model(&self) -> Option<String> {
+    pub(crate) fn remote_header_provider_model(&self) -> Option<String> {
         let effective_model = self.effective_remote_provider_model();
 
         self.remote_startup_phase
@@ -101,18 +202,25 @@ impl App {
             })
     }
 
-    fn remote_header_provider_name(&self) -> Option<String> {
-        let configured_provider_hint = self.configured_remote_provider_hint();
-        self.remote_provider_name
-            .clone()
-            .or_else(|| {
-                self.effective_remote_provider_model().and_then(|model| {
-                    crate::provider::provider_for_model_with_hint(&model, None)
-                        .or(configured_provider_hint.as_deref())
-                        .map(str::to_string)
+    pub(crate) fn remote_header_provider_name(&self) -> Option<String> {
+        let effective_model = self.effective_remote_provider_model();
+        if let Some(provider) = self.remote_provider_hint_for_model(effective_model.as_deref()) {
+            if Self::configured_named_provider_profile_name(&provider).is_some() {
+                return Some(provider);
+            }
+            return effective_model
+                .as_deref()
+                .and_then(|model| {
+                    crate::provider::provider_for_model_with_hint(model, Some(&provider))
                 })
-            })
-            .filter(|provider| !provider.trim().is_empty())
+                .map(str::to_string)
+                .or(Some(provider));
+        }
+
+        effective_model
+            .as_deref()
+            .and_then(crate::provider::provider_for_model)
+            .map(str::to_string)
     }
 
     fn widget_route_info(&self, model: Option<&str>) -> WidgetRouteInfo {
@@ -128,13 +236,20 @@ impl App {
             Some(self.provider.name())
         };
 
-        let provider = WidgetProviderKind::from_provider_key(
-            model
-                .map(|model| crate::provider::resolve_model_capabilities(model, provider_name))
-                .and_then(|caps| caps.provider)
-                .as_deref()
-                .or(provider_name),
-        );
+        let provider = if uses_remote_widget_metadata
+            && provider_name.is_some_and(|provider| {
+                Self::configured_named_provider_profile_name(provider).is_some()
+            }) {
+            WidgetProviderKind::Unknown
+        } else {
+            WidgetProviderKind::from_provider_key(
+                model
+                    .map(|model| crate::provider::resolve_model_capabilities(model, provider_name))
+                    .and_then(|caps| caps.provider)
+                    .as_deref()
+                    .or(provider_name),
+            )
+        };
 
         WidgetRouteInfo {
             provider,
@@ -882,7 +997,7 @@ impl crate::tui::TuiState for App {
             native_compaction_threshold_tokens,
         ) = if uses_remote_widget_metadata {
             (
-                self.remote_provider_model.clone(),
+                self.effective_remote_provider_model(),
                 self.remote_reasoning_effort.clone(),
                 self.remote_service_tier.clone(),
                 None,
@@ -1118,8 +1233,7 @@ impl crate::tui::TuiState for App {
             usage_info,
             tokens_per_second,
             provider_name: if uses_remote_widget_metadata {
-                self.remote_provider_name
-                    .clone()
+                self.remote_header_provider_name()
                     .or_else(|| Some(self.provider.name().to_string()))
             } else {
                 Some(self.provider.name().to_string())

@@ -909,7 +909,7 @@ pub(super) async fn run_swarm_task(
     prompt: &str,
 ) -> Result<String> {
     let started = Instant::now();
-    let (provider, registry, session_id, working_dir, coordinator_model) = {
+    let (provider, registry, session_id, working_dir, coordinator_model, coordinator_provider_key) = {
         let agent = agent.lock().await;
         (
             agent.provider_fork(),
@@ -917,6 +917,7 @@ pub(super) async fn run_swarm_task(
             agent.session_id().to_string(),
             agent.working_dir().map(PathBuf::from),
             agent.provider_model(),
+            agent.session_provider_key(),
         )
     };
     let parent_session_id = session_id.clone();
@@ -926,6 +927,7 @@ pub(super) async fn run_swarm_task(
     );
     let child_session_id = session.id.clone();
     session.model = Some(coordinator_model);
+    session.provider_key = coordinator_provider_key;
     if let Some(dir) = working_dir {
         session.working_dir = Some(dir.display().to_string());
     }

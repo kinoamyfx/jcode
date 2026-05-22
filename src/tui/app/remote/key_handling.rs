@@ -1727,6 +1727,8 @@ async fn handle_remote_key_internal(
                         ));
                         return Ok(());
                     };
+                    app.remote_compaction_mode = Some(mode.clone());
+                    app.set_status_notice(format!("Compaction: {} (will apply)", mode.as_str()));
                     remote.set_compaction_mode(mode).await?;
                     return Ok(());
                 }

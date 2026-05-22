@@ -185,6 +185,8 @@ fn test_set_model_rejects_cross_provider_without_creds() {
         cursor: RwLock::new(None),
         bedrock: RwLock::new(None),
         openrouter: RwLock::new(None),
+            custom_openai_responses: RwLock::new(None),
+            custom_anthropic_messages: RwLock::new(None),
         active: RwLock::new(ActiveProvider::OpenAI),
         use_claude_cli: false,
         startup_notices: RwLock::new(Vec::new()),
@@ -212,6 +214,8 @@ fn test_auto_default_prefers_openai_over_claude_when_both_available() {
         cursor: false,
         bedrock: false,
         openrouter: false,
+        custom_openai_responses: false,
+        custom_anthropic_messages: false,
         copilot_premium_zero: false,
     });
     assert_eq!(active, ActiveProvider::OpenAI);
@@ -228,6 +232,8 @@ fn test_auto_default_prefers_copilot_when_zero_premium_mode_enabled() {
         cursor: true,
         bedrock: false,
         openrouter: true,
+        custom_openai_responses: false,
+        custom_anthropic_messages: false,
         copilot_premium_zero: true,
     });
     assert_eq!(active, ActiveProvider::Copilot);
@@ -298,6 +304,8 @@ fn test_no_provider_error_mentions_tokens_and_details() {
         cursor: RwLock::new(None),
         bedrock: RwLock::new(None),
         openrouter: RwLock::new(None),
+            custom_openai_responses: RwLock::new(None),
+            custom_anthropic_messages: RwLock::new(None),
         active: RwLock::new(ActiveProvider::OpenAI),
         use_claude_cli: false,
         startup_notices: RwLock::new(Vec::new()),

@@ -235,6 +235,20 @@ pub fn derive_session_provider_key(provider_name: &str) -> Option<String> {
         return Some("jcode".to_string());
     }
 
+    if matches!(
+        normalized_name.as_str(),
+        "customopenairesponses"
+            | "custom-openai-responses"
+            | "customanthropicmessages"
+            | "custom-anthropic-messages"
+    ) && let Ok(profile) = std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+    {
+        let profile = profile.trim().to_ascii_lowercase();
+        if !profile.is_empty() {
+            return Some(profile);
+        }
+    }
+
     if let Ok(runtime_provider) = std::env::var("JCODE_RUNTIME_PROVIDER") {
         let runtime_provider = runtime_provider.trim().to_ascii_lowercase();
         if !runtime_provider.is_empty() && runtime_provider != "openai-compatible" {

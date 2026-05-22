@@ -386,11 +386,27 @@ jcode provider add my-responses-api \
   --set-default
 ```
 
+For custom gateways that expose the Anthropic Messages API, select the
+Anthropic Messages protocol. The profile will send streaming requests to
+`{base-url}/messages` using the configured API key:
+
+```bash
+jcode provider add my-claude-api \
+  --base-url https://anthropic-gateway.example.com/v1 \
+  --model claude-sonnet-4-6 \
+  --protocol anthropic-messages \
+  --auth api-key \
+  --auth-header x-api-key \
+  --api-key-env MY_CLAUDE_API_KEY \
+  --set-default
+```
+
 Useful flags:
 
-- `--protocol chat|responses`: choose Chat Completions or Responses API for the provider profile.
+- `--protocol chat|responses|anthropic-messages`: choose Chat Completions, OpenAI Responses API, or Anthropic Messages API for the provider profile.
 - `--api-key-env NAME`: reference an existing environment variable instead of storing a key.
 - `--api-key-stdin`: read and store a key without putting it in shell history.
+- `--auth bearer|api-key|none`: choose how the configured API key is sent. Anthropic-compatible endpoints typically use `--auth api-key --auth-header x-api-key`.
 - `--context-window TOKENS`: persist the model context window for model selection and routing.
 - `--overwrite`: replace an existing profile of the same name.
 - `--model-catalog`: use the endpoint's `/models` response in addition to configured models.
@@ -426,6 +442,22 @@ default_model = "gpt-5.5"
 [[providers.my-responses-api.models]]
 id = "gpt-5.5"
 context_window = 400000
+```
+
+For Anthropic Messages API endpoints, use `type = "anthropic-messages-api"`:
+
+```toml
+[providers.my-claude-api]
+type = "anthropic-messages-api"
+base_url = "https://anthropic-gateway.example.com/v1"
+auth = "header"
+auth_header = "x-api-key"
+api_key_env = "MY_CLAUDE_API_KEY"
+default_model = "claude-sonnet-4-6"
+
+[[providers.my-claude-api.models]]
+id = "claude-sonnet-4-6"
+context_window = 200000
 ```
 
 The custom OpenAI-compatible provider reads overrides from environment variables or from an env file in jcode's app config directory. On Linux this is usually `~/.config/jcode/`, so the default file is usually:

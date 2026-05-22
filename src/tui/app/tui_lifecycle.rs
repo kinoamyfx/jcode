@@ -226,7 +226,7 @@ impl App {
             session.model = Some(provider.model());
         }
         if session.provider_key.is_none() {
-            session.provider_key = crate::session::derive_session_provider_key(provider.name());
+            session.provider_key = provider.session_provider_key();
         }
         let display = config().display.clone();
         let features = config().features.clone();
@@ -431,9 +431,9 @@ impl App {
             diagram_index: 0,
             diagram_scroll_x: 0,
             diagram_scroll_y: 0,
-            diagram_pane_ratio: 40,
-            diagram_pane_ratio_from: 40,
-            diagram_pane_ratio_target: 40,
+            diagram_pane_ratio: 25,
+            diagram_pane_ratio_from: 25,
+            diagram_pane_ratio_target: 25,
             diagram_pane_anim_start: None,
             diagram_pane_enabled: true,
             diagram_pane_position: crate::config::DiagramPanePosition::default(),
@@ -563,7 +563,7 @@ impl App {
         let mut session = Session::create(None, None);
         session.mark_active();
         session.model = Some(provider.model());
-        session.provider_key = crate::session::derive_session_provider_key(provider.name());
+        session.provider_key = provider.session_provider_key();
         session.ensure_initial_session_context_message();
         let display = config().display.clone();
         let features = config().features.clone();
@@ -798,9 +798,9 @@ impl App {
             diagram_index: 0,
             diagram_scroll_x: 0,
             diagram_scroll_y: 0,
-            diagram_pane_ratio: 40,
-            diagram_pane_ratio_from: 40,
-            diagram_pane_ratio_target: 40,
+            diagram_pane_ratio: 25,
+            diagram_pane_ratio_from: 25,
+            diagram_pane_ratio_target: 25,
             diagram_pane_anim_start: None,
             diagram_pane_enabled: true,
             diagram_pane_position: crate::config::DiagramPanePosition::default(),

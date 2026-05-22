@@ -476,6 +476,7 @@ impl OpenAIProvider {
 
         let prompt_cache_key = std::env::var("JCODE_OPENAI_PROMPT_CACHE_KEY")
             .ok()
+            .or_else(|| crate::config::config().provider.prompt_cache_key.clone())
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty());
         let prompt_cache_retention = std::env::var("JCODE_OPENAI_PROMPT_CACHE_RETENTION")

@@ -87,7 +87,60 @@ fn format_gpt_name(short: &str) -> String {
     format!("GPT-{}", rest)
 }
 
-pub(super) fn build_auth_status_line(auth: &AuthStatus, max_width: usize) -> Line<'static> {
+fn is_openrouter_label(label: &str) -> bool {
+    let normalized = label.trim().to_ascii_lowercase();
+    normalized == "openrouter" || normalized == "api-key:openrouter"
+}
+
+fn is_named_openai_compatible_provider(label: &str) -> bool {
+    let normalized = label.trim().to_ascii_lowercase();
+    if normalized.is_empty() || matches!(normalized.as_str(), "openrouter" | "api-key:openrouter") {
+        return false;
+    }
+
+    let provider = normalized
+        .strip_prefix("api-key:")
+        .unwrap_or(normalized.as_str());
+
+    if std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+        .ok()
+        .map(|profile| profile.trim().eq_ignore_ascii_case(provider))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+
+    crate::config::config()
+        .providers
+        .get(provider)
+        .map(|profile| {
+            matches!(
+                profile.provider_type,
+                crate::config::NamedProviderType::OpenAiCompatible
+                    | crate::config::NamedProviderType::OpenAiResponsesApi
+                    | crate::config::NamedProviderType::AnthropicMessagesApi
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn visible_upstream_provider(provider_label: &str, upstream: Option<String>) -> Option<String> {
+    let upstream = upstream
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())?;
+
+    if is_openrouter_label(&upstream) && is_named_openai_compatible_provider(provider_label) {
+        return None;
+    }
+
+    Some(upstream)
+}
+
+pub(super) fn build_auth_status_line(
+    auth: &AuthStatus,
+    max_width: usize,
+    active_provider_label: Option<&str>,
+) -> Line<'static> {
     fn dot_color(state: AuthState) -> Color {
         match state {
             AuthState::Available => rgb(100, 200, 100),
@@ -152,9 +205,22 @@ pub(super) fn build_auth_status_line(auth: &AuthStatus, max_width: usize) -> Lin
         provider_label("ge", auth.gemini, None)
     };
 
+    let active_named_openai_compatible = active_provider_label
+        .map(is_named_openai_compatible_provider)
+        .unwrap_or(false);
+    let openrouter_full_label = active_provider_label
+        .map(str::trim)
+        .filter(|label| active_named_openai_compatible && !label.is_empty())
+        .unwrap_or("openrouter");
+    let openrouter_compact_label = if active_named_openai_compatible {
+        openrouter_full_label
+    } else {
+        "or"
+    };
+
     let full_specs: Vec<(String, AuthState)> = vec![
         (anthropic_label, auth.anthropic.state),
-        ("openrouter".to_string(), auth.openrouter),
+        (openrouter_full_label.to_string(), auth.openrouter),
         (openai_label, auth.openai),
         (provider_label("cursor", auth.cursor, None), auth.cursor),
         (provider_label("copilot", auth.copilot, None), auth.copilot),
@@ -173,7 +239,7 @@ pub(super) fn build_auth_status_line(auth: &AuthStatus, max_width: usize) -> Lin
             provider_label("an", auth.anthropic.state, None),
             auth.anthropic.state,
         ),
-        ("or".to_string(), auth.openrouter),
+        (openrouter_compact_label.to_string(), auth.openrouter),
         (provider_label("oa", auth.openai, None), auth.openai),
         (provider_label("cu", auth.cursor, None), auth.cursor),
         (provider_label("cp", auth.copilot, None), auth.copilot),
@@ -490,7 +556,6 @@ pub(crate) fn build_header_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'st
     let align = ratatui::layout::Alignment::Center;
     let model = app.provider_model();
     let provider_name = app.provider_name();
-    let upstream = app.upstream_provider();
     let auth = app.auth_status();
     let w = width as usize;
     let model = model.trim().to_string();
@@ -508,6 +573,7 @@ pub(crate) fn build_header_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'st
             }
         }
     };
+    let upstream = visible_upstream_provider(&provider_label, app.upstream_provider());
 
     let suppress_placeholder_detail = provider_label.is_empty()
         && upstream.is_none()
@@ -560,7 +626,7 @@ pub(crate) fn build_header_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'st
         );
     }
 
-    let auth_line = build_auth_status_line(&auth, w);
+    let auth_line = build_auth_status_line(&auth, w, Some(&provider_label));
     if !auth_line.spans.is_empty() {
         lines.push(auth_line.alignment(align));
     }
@@ -759,6 +825,32 @@ mod tests {
         crate::env::set_var("JCODE_HOME", path);
     }
 
+    fn rendered_header_text(lines: &[Line<'_>]) -> String {
+        lines
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .map(|span| span.content.as_ref())
+            .collect::<String>()
+    }
+
+    fn with_env_var<T>(key: &str, value: Option<&str>, run: impl FnOnce() -> T) -> T {
+        let previous = std::env::var_os(key);
+        match value {
+            Some(value) => crate::env::set_var(key, value),
+            None => crate::env::remove_var(key),
+        }
+
+        let result = run();
+
+        if let Some(previous) = previous {
+            crate::env::set_var(key, previous);
+        } else {
+            crate::env::remove_var(key);
+        }
+
+        result
+    }
+
     fn create_test_app() -> crate::tui::app::App {
         ensure_test_jcode_home_if_unset();
 
@@ -853,11 +945,7 @@ mod tests {
 
         let app = crate::tui::app::App::new_for_remote(None);
         let lines = build_persistent_header(&app, 80);
-        let rendered = lines
-            .iter()
-            .flat_map(|line| line.spans.iter())
-            .map(|span| span.content.as_ref())
-            .collect::<String>();
+        let rendered = rendered_header_text(&lines);
 
         assert!(rendered.contains("GPT-5.4"));
         assert!(!rendered.contains("connecting to server…"));
@@ -898,11 +986,7 @@ mod tests {
         let app = crate::tui::app::App::new_for_remote(None);
 
         let lines = build_header_lines(&app, 80);
-        let rendered = lines
-            .iter()
-            .flat_map(|line| line.spans.iter())
-            .map(|span| span.content.as_ref())
-            .collect::<String>();
+        let rendered = rendered_header_text(&lines);
 
         assert!(
             !rendered.contains("connecting to server…"),
@@ -925,7 +1009,7 @@ mod tests {
             ..AuthStatus::default()
         };
 
-        let line = build_auth_status_line(&auth, 120);
+        let line = build_auth_status_line(&auth, 120, None);
         let rendered = line
             .spans
             .iter()
@@ -944,7 +1028,47 @@ mod tests {
 
     #[test]
     fn auth_status_line_is_empty_when_nothing_was_attempted() {
-        let line = build_auth_status_line(&AuthStatus::default(), 120);
+        let line = build_auth_status_line(&AuthStatus::default(), 120, None);
         assert!(line.spans.is_empty(), "line should be empty: {line:?}");
+    }
+
+    #[test]
+    fn auth_status_line_labels_named_responses_profile_instead_of_openrouter() {
+        let auth = AuthStatus {
+            openrouter: AuthState::Available,
+            ..AuthStatus::default()
+        };
+
+        with_env_var("JCODE_NAMED_PROVIDER_PROFILE", Some("ccs"), || {
+            let line = build_auth_status_line(&auth, 120, Some("api-key:ccs"));
+            let rendered = line
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>();
+
+            assert!(rendered.contains("ccs"), "rendered: {rendered}");
+            assert!(!rendered.contains("openrouter"), "rendered: {rendered}");
+            assert!(!rendered.contains(" or "), "rendered: {rendered}");
+        });
+    }
+
+    #[test]
+    fn build_header_lines_hides_transport_openrouter_for_named_responses_profile() {
+        with_env_var("JCODE_NAMED_PROVIDER_PROFILE", Some("ccs"), || {
+            assert_eq!(
+                visible_upstream_provider("api-key:ccs", Some("openrouter".to_string())),
+                None
+            );
+            assert_eq!(
+                visible_upstream_provider("api-key:ccs", Some("fireworks".to_string())).as_deref(),
+                Some("fireworks")
+            );
+            assert_eq!(
+                visible_upstream_provider("api-key:openrouter", Some("openrouter".to_string()))
+                    .as_deref(),
+                Some("openrouter")
+            );
+        });
     }
 }

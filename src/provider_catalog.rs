@@ -176,6 +176,16 @@ pub fn runtime_provider_display_name(provider_name: &str) -> String {
         }
 
         active_openai_compatible_display_name().unwrap_or_else(|| "OpenRouter".to_string())
+    } else if provider_name.eq_ignore_ascii_case("customopenairesponses")
+        || provider_name.eq_ignore_ascii_case("custom-openai-responses")
+        || provider_name.eq_ignore_ascii_case("customanthropicmessages")
+        || provider_name.eq_ignore_ascii_case("custom-anthropic-messages")
+    {
+        std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+            .ok()
+            .map(|profile| profile.trim().to_string())
+            .filter(|profile| !profile.is_empty())
+            .unwrap_or_else(|| provider_name.to_string())
     } else {
         provider_name.to_string()
     }
@@ -546,10 +556,24 @@ pub fn apply_named_provider_profile_env_from_config(
     crate::env::remove_var("JCODE_PROVIDER_PROFILE_ACTIVE");
     crate::env::remove_var("JCODE_PROVIDER_PROFILE_NAME");
     crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
+    crate::env::remove_var("JCODE_ANTHROPIC_API_BASE");
+    crate::env::remove_var("JCODE_ANTHROPIC_API_KEY_NAME");
+    crate::env::remove_var("JCODE_ANTHROPIC_ENV_FILE");
+    crate::env::remove_var("JCODE_ANTHROPIC_ALLOW_NO_AUTH");
+    crate::env::remove_var("JCODE_ANTHROPIC_AUTH_HEADER");
+    crate::env::remove_var("JCODE_ANTHROPIC_AUTH_HEADER_NAME");
+    crate::env::remove_var("JCODE_ANTHROPIC_MODEL");
+    crate::env::remove_var("JCODE_ANTHROPIC_STATIC_MODELS");
     apply_openai_compatible_profile_env(None);
     crate::env::set_var("JCODE_OPENROUTER_API_BASE", &api_base);
     crate::env::set_var("JCODE_OPENROUTER_CACHE_NAMESPACE", profile_name);
     crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", profile_name);
+    if matches!(
+        profile.provider_type,
+        crate::config::NamedProviderType::AnthropicMessagesApi
+    ) {
+        crate::env::set_var("JCODE_ANTHROPIC_API_BASE", &api_base);
+    }
 
     let provider_features = matches!(
         profile.provider_type,
@@ -578,6 +602,7 @@ pub fn apply_named_provider_profile_env_from_config(
         match profile.provider_type {
             crate::config::NamedProviderType::OpenAiResponsesApi => "responses",
             crate::config::NamedProviderType::OpenAiCompatible
+            | crate::config::NamedProviderType::AnthropicMessagesApi
             | crate::config::NamedProviderType::OpenRouter => "chat",
         },
     );
@@ -589,6 +614,12 @@ pub fn apply_named_provider_profile_env_from_config(
         .filter(|v| !v.is_empty())
     {
         crate::env::set_var("JCODE_OPENROUTER_MODEL", model);
+        if matches!(
+            profile.provider_type,
+            crate::config::NamedProviderType::AnthropicMessagesApi
+        ) {
+            crate::env::set_var("JCODE_ANTHROPIC_MODEL", model);
+        }
     }
 
     let static_models = profile
@@ -599,6 +630,12 @@ pub fn apply_named_provider_profile_env_from_config(
         .collect::<Vec<_>>();
     if !static_models.is_empty() {
         crate::env::set_var("JCODE_OPENROUTER_STATIC_MODELS", static_models.join("\n"));
+        if matches!(
+            profile.provider_type,
+            crate::config::NamedProviderType::AnthropicMessagesApi
+        ) {
+            crate::env::set_var("JCODE_ANTHROPIC_STATIC_MODELS", static_models.join("\n"));
+        }
     }
 
     match profile.auth {
@@ -633,6 +670,12 @@ pub fn apply_named_provider_profile_env_from_config(
                     );
                 }
                 crate::env::set_var("JCODE_OPENROUTER_API_KEY_NAME", &key_env);
+                if matches!(
+                    profile.provider_type,
+                    crate::config::NamedProviderType::AnthropicMessagesApi
+                ) {
+                    crate::env::set_var("JCODE_ANTHROPIC_API_KEY_NAME", &key_env);
+                }
             }
 
             if let Some(env_file) = profile
@@ -649,6 +692,12 @@ pub fn apply_named_provider_profile_env_from_config(
                     );
                 }
                 crate::env::set_var("JCODE_OPENROUTER_ENV_FILE", env_file);
+                if matches!(
+                    profile.provider_type,
+                    crate::config::NamedProviderType::AnthropicMessagesApi
+                ) {
+                    crate::env::set_var("JCODE_ANTHROPIC_ENV_FILE", env_file);
+                }
             }
 
             let requires_key = profile
@@ -656,14 +705,32 @@ pub fn apply_named_provider_profile_env_from_config(
                 .unwrap_or(!api_base_uses_localhost(&api_base));
             if !requires_key {
                 crate::env::set_var("JCODE_OPENROUTER_ALLOW_NO_AUTH", "1");
+                if matches!(
+                    profile.provider_type,
+                    crate::config::NamedProviderType::AnthropicMessagesApi
+                ) {
+                    crate::env::set_var("JCODE_ANTHROPIC_ALLOW_NO_AUTH", "1");
+                }
             }
 
             match profile.auth {
                 crate::config::NamedProviderAuth::Bearer => {
                     crate::env::set_var("JCODE_OPENROUTER_AUTH_HEADER", "bearer");
+                    if matches!(
+                        profile.provider_type,
+                        crate::config::NamedProviderType::AnthropicMessagesApi
+                    ) {
+                        crate::env::set_var("JCODE_ANTHROPIC_AUTH_HEADER", "bearer");
+                    }
                 }
                 crate::config::NamedProviderAuth::Header => {
                     crate::env::set_var("JCODE_OPENROUTER_AUTH_HEADER", "api-key");
+                    if matches!(
+                        profile.provider_type,
+                        crate::config::NamedProviderType::AnthropicMessagesApi
+                    ) {
+                        crate::env::set_var("JCODE_ANTHROPIC_AUTH_HEADER", "api-key");
+                    }
                     if let Some(header) = profile
                         .auth_header
                         .as_deref()
@@ -671,6 +738,12 @@ pub fn apply_named_provider_profile_env_from_config(
                         .filter(|v| !v.is_empty())
                     {
                         crate::env::set_var("JCODE_OPENROUTER_AUTH_HEADER_NAME", header);
+                        if matches!(
+                            profile.provider_type,
+                            crate::config::NamedProviderType::AnthropicMessagesApi
+                        ) {
+                            crate::env::set_var("JCODE_ANTHROPIC_AUTH_HEADER_NAME", header);
+                        }
                     }
                 }
                 crate::config::NamedProviderAuth::None => {}

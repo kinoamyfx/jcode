@@ -187,12 +187,176 @@ fn test_goal_schema_milestones_define_items() {
     let milestone_items = &schema["properties"]["milestones"]["items"];
 
     assert_eq!(milestone_items["type"], "object");
+    assert_eq!(milestone_items["required"], json!(["id", "title"]));
+    assert_eq!(milestone_items["properties"]["id"]["type"], "string");
+    assert_eq!(milestone_items["properties"]["title"]["type"], "string");
     assert_eq!(milestone_items["additionalProperties"], json!(true));
     assert_eq!(milestone_items["properties"]["steps"]["type"], "array");
+    assert_eq!(
+        milestone_items["properties"]["steps"]["items"]["required"],
+        json!(["id", "content"])
+    );
+    assert_eq!(
+        milestone_items["properties"]["steps"]["items"]["properties"]["id"]["type"],
+        "string"
+    );
+    assert_eq!(
+        milestone_items["properties"]["steps"]["items"]["properties"]["content"]["type"],
+        "string"
+    );
     assert_eq!(
         milestone_items["properties"]["steps"]["items"]["additionalProperties"],
         json!(true)
     );
+}
+
+#[tokio::test]
+async fn goal_tool_rejects_milestone_without_explicit_id() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let project = temp.path().join("repo");
+    std::fs::create_dir_all(&project).expect("project dir");
+    let prev_home = std::env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", temp.path());
+
+    let tool = GoalTool::new();
+    let ctx = ToolContext {
+        session_id: "ses_goal_missing_milestone_id".to_string(),
+        message_id: "msg1".to_string(),
+        tool_call_id: "tool1".to_string(),
+        working_dir: Some(project),
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: crate::tool::ToolExecutionMode::AgentTurn,
+    };
+
+    let err = tool
+        .execute(
+            json!({
+                "action": "create",
+                "title": "Readable first screen",
+                "milestones": [{
+                    "title": "Implement first viewport",
+                    "steps": [{
+                        "id": "step-implement",
+                        "content": "Implement scene"
+                    }]
+                }]
+            }),
+            ctx,
+        )
+        .await
+        .expect_err("missing milestone id should be rejected");
+
+    assert!(
+        err.to_string().contains("milestones[0].id is required"),
+        "{err}"
+    );
+
+    if let Some(prev_home) = prev_home {
+        crate::env::set_var("JCODE_HOME", prev_home);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
+}
+
+#[tokio::test]
+async fn goal_tool_rejects_step_without_explicit_id() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let project = temp.path().join("repo");
+    std::fs::create_dir_all(&project).expect("project dir");
+    let prev_home = std::env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", temp.path());
+
+    let tool = GoalTool::new();
+    let ctx = ToolContext {
+        session_id: "ses_goal_missing_step_id".to_string(),
+        message_id: "msg1".to_string(),
+        tool_call_id: "tool1".to_string(),
+        working_dir: Some(project),
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: crate::tool::ToolExecutionMode::AgentTurn,
+    };
+
+    let err = tool
+        .execute(
+            json!({
+                "action": "create",
+                "title": "Readable first screen",
+                "milestones": [{
+                    "id": "milestone-first-screen",
+                    "title": "Implement first viewport",
+                    "steps": [{
+                        "content": "Implement scene"
+                    }]
+                }]
+            }),
+            ctx,
+        )
+        .await
+        .expect_err("missing step id should be rejected");
+
+    assert!(
+        err.to_string()
+            .contains("milestones[0].steps[0].id is required"),
+        "{err}"
+    );
+
+    if let Some(prev_home) = prev_home {
+        crate::env::set_var("JCODE_HOME", prev_home);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
+}
+
+#[tokio::test]
+async fn goal_tool_accepts_explicit_milestone_and_step_ids() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let project = temp.path().join("repo");
+    std::fs::create_dir_all(&project).expect("project dir");
+    let prev_home = std::env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", temp.path());
+
+    let tool = GoalTool::new();
+    let ctx = ToolContext {
+        session_id: "ses_goal_explicit_ids".to_string(),
+        message_id: "msg1".to_string(),
+        tool_call_id: "tool1".to_string(),
+        working_dir: Some(project),
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: crate::tool::ToolExecutionMode::AgentTurn,
+    };
+
+    let output = tool
+        .execute(
+            json!({
+                "action": "create",
+                "title": "Readable first screen",
+                "milestones": [{
+                    "id": "milestone-first-screen",
+                    "title": "Implement first viewport",
+                    "steps": [{
+                        "id": "step-implement-scene",
+                        "content": "Implement scene"
+                    }]
+                }]
+            }),
+            ctx,
+        )
+        .await
+        .expect("explicit milestone/step ids should be accepted");
+
+    assert!(output.output.contains("Created goal"));
+
+    if let Some(prev_home) = prev_home {
+        crate::env::set_var("JCODE_HOME", prev_home);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
 }
 
 #[test]

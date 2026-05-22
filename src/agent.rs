@@ -70,6 +70,7 @@ static JCODE_REPO_SOURCE_STATE: LazyLock<(Option<String>, Option<bool>)> = LazyL
 static WORKING_GIT_STATE_CACHE: LazyLock<StdMutex<HashMap<PathBuf, Option<GitState>>>> =
     LazyLock::new(|| StdMutex::new(HashMap::new()));
 const STREAM_KEEPALIVE_PONG_ID: u64 = 0;
+const KV_CACHE_REQUEST_MESSAGE_HASH_SAMPLE_LIMIT: usize = 64;
 
 fn stable_hash_str(value: &str) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -89,7 +90,11 @@ fn stable_json_len<T: serde::Serialize + ?Sized>(value: &T) -> usize {
 }
 
 fn message_hashes(messages: &[Message]) -> Vec<u64> {
-    messages.iter().map(stable_hash_json).collect()
+    messages
+        .iter()
+        .take(KV_CACHE_REQUEST_MESSAGE_HASH_SAMPLE_LIMIT)
+        .map(stable_hash_json)
+        .collect()
 }
 
 fn kv_cache_request_event(
@@ -297,8 +302,7 @@ impl Agent {
         let mut agent = Self::build_base(provider, registry, Session::create(None, None), None);
         agent.session.mark_active();
         agent.session.model = Some(agent.provider.model());
-        agent.session.provider_key =
-            crate::session::derive_session_provider_key(agent.provider.name());
+        agent.session.provider_key = agent.provider.session_provider_key();
         agent.session.ensure_initial_session_context_message();
         agent.seed_compaction_from_session();
         agent.log_env_snapshot("create");
@@ -320,21 +324,9 @@ impl Agent {
         let mut agent = Self::build_base(provider, registry, session, allowed_tools);
         agent.session.mark_active();
         if agent.session.provider_key.is_none() {
-            agent.session.provider_key =
-                crate::session::derive_session_provider_key(agent.provider.name());
+            agent.session.provider_key = agent.provider.session_provider_key();
         }
-        if let Some(model) = agent.session.model.clone() {
-            if let Err(e) =
-                crate::provider::set_model_with_auth_refresh(agent.provider.as_ref(), &model)
-            {
-                logging::error(&format!(
-                    "Failed to restore session model '{}': {}",
-                    model, e
-                ));
-            }
-        } else {
-            agent.session.model = Some(agent.provider.model());
-        }
+        agent.restore_model_from_session();
         agent.restore_reasoning_effort_from_session();
         agent.session.ensure_initial_session_context_message();
         agent.sync_memory_dedup_state_from_session();
@@ -432,6 +424,13 @@ impl Agent {
                 "Failed to persist {} for session {}: {}",
                 context, self.session.id, err
             ));
+        }
+    }
+
+    fn sync_compaction_budget_from_provider(&self) {
+        let compaction = self.registry.compaction();
+        if let Ok(mut manager) = compaction.try_write() {
+            manager.set_budget(self.provider.context_window());
         }
     }
 

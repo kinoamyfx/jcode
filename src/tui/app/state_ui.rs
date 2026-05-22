@@ -927,8 +927,7 @@ fn format_cache_stats(app: &App) -> String {
         "5 minutes"
     };
     let current_provider = if app.is_remote {
-        app.remote_provider_name
-            .clone()
+        app.remote_provider_hint_for_model(app.effective_remote_provider_model().as_deref())
             .unwrap_or_else(|| app.provider.name().to_string())
     } else {
         app.provider.name().to_string()
@@ -1386,13 +1385,15 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
 
         let (provider_name, model_name, reasoning_effort, service_tier, transport, total_tokens) =
             if app.is_remote {
+                let model_name = app
+                    .effective_remote_provider_model()
+                    .unwrap_or_else(|| app.provider.model());
+                let provider_name = app
+                    .remote_provider_hint_for_model(Some(&model_name))
+                    .unwrap_or_else(|| app.provider.name().to_string());
                 (
-                    app.remote_provider_name
-                        .clone()
-                        .unwrap_or_else(|| app.provider.name().to_string()),
-                    app.remote_provider_model
-                        .clone()
-                        .unwrap_or_else(|| app.provider.model()),
+                    provider_name,
+                    model_name,
                     app.remote_reasoning_effort.clone(),
                     app.remote_service_tier.clone(),
                     app.remote_transport.clone(),
@@ -1409,7 +1410,28 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
                 )
             };
 
-        let compaction_summary = if app.provider.supports_compaction() {
+        let remote_compaction_profile_type = if app.is_remote {
+            app.remote_provider_hint_for_model(app.effective_remote_provider_model().as_deref())
+                .as_deref()
+                .and_then(|provider| crate::config::config().providers.get(provider.trim()))
+                .map(|profile| profile.provider_type.clone())
+        } else {
+            None
+        };
+        let remote_compaction_supported =
+            remote_compaction_profile_type.as_ref().is_some_and(|kind| {
+                matches!(
+                    kind,
+                    crate::config::NamedProviderType::AnthropicMessagesApi
+                        | crate::config::NamedProviderType::OpenAiResponsesApi
+                )
+            });
+        let remote_uses_jcode_compaction = remote_compaction_profile_type
+            == Some(crate::config::NamedProviderType::AnthropicMessagesApi);
+        let compaction_supported =
+            app.provider.supports_compaction() || remote_compaction_supported;
+
+        let compaction_summary = if compaction_supported {
             let manager = app.registry.compaction();
             if let Ok(manager) = manager.try_read() {
                 let provider_messages = app.materialized_provider_messages();
@@ -1432,7 +1454,9 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
                 format!(
                     "- supported: yes\n- mode: {}\n- jcode-managed: {}\n- active summary: {} ({})\n- compacted messages: {}\n- active messages: {}\n- summary chars: {}\n- estimated tokens: {}\n- effective tokens: {}\n- observed tokens: {}\n- usage: {:.1}%\n- compacting now: {}\n- budget: {}",
                     mode,
-                    if app.provider.uses_jcode_compaction() {
+                    if (!app.is_remote && app.provider.uses_jcode_compaction())
+                        || (app.is_remote && remote_uses_jcode_compaction)
+                    {
                         "yes"
                     } else {
                         "no"

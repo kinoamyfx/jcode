@@ -11,6 +11,8 @@ pub enum ActiveProvider {
     Cursor,
     Bedrock,
     OpenRouter,
+    CustomOpenAiResponses,
+    CustomAnthropicMessages,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -23,6 +25,8 @@ pub struct ProviderAvailability {
     pub cursor: bool,
     pub bedrock: bool,
     pub openrouter: bool,
+    pub custom_openai_responses: bool,
+    pub custom_anthropic_messages: bool,
     pub copilot_premium_zero: bool,
 }
 
@@ -37,6 +41,8 @@ impl ProviderAvailability {
             ActiveProvider::Cursor => self.cursor,
             ActiveProvider::Bedrock => self.bedrock,
             ActiveProvider::OpenRouter => self.openrouter,
+            ActiveProvider::CustomOpenAiResponses => self.custom_openai_responses,
+            ActiveProvider::CustomAnthropicMessages => self.custom_anthropic_messages,
         }
     }
 }
@@ -60,6 +66,10 @@ pub fn auto_default_provider(availability: ProviderAvailability) -> ActiveProvid
         ActiveProvider::Bedrock
     } else if availability.openrouter {
         ActiveProvider::OpenRouter
+    } else if availability.custom_openai_responses {
+        ActiveProvider::CustomOpenAiResponses
+    } else if availability.custom_anthropic_messages {
+        ActiveProvider::CustomAnthropicMessages
     } else {
         ActiveProvider::Claude
     }
@@ -75,6 +85,12 @@ pub fn parse_provider_hint(value: &str) -> Option<ActiveProvider> {
         "cursor" => Some(ActiveProvider::Cursor),
         "bedrock" | "aws-bedrock" | "aws_bedrock" => Some(ActiveProvider::Bedrock),
         "openrouter" => Some(ActiveProvider::OpenRouter),
+        "custom-openai-responses" | "custom_openai_responses" | "openai-responses-api" => {
+            Some(ActiveProvider::CustomOpenAiResponses)
+        }
+        "custom-anthropic-messages" | "custom_anthropic_messages" | "anthropic-messages-api" => {
+            Some(ActiveProvider::CustomAnthropicMessages)
+        }
         _ => None,
     }
 }
@@ -89,6 +105,8 @@ pub fn provider_label(provider: ActiveProvider) -> &'static str {
         ActiveProvider::Cursor => "Cursor",
         ActiveProvider::Bedrock => "AWS Bedrock",
         ActiveProvider::OpenRouter => "OpenRouter",
+        ActiveProvider::CustomOpenAiResponses => "Custom OpenAI Responses",
+        ActiveProvider::CustomAnthropicMessages => "Custom Anthropic Messages",
     }
 }
 
@@ -102,6 +120,8 @@ pub fn provider_key(provider: ActiveProvider) -> &'static str {
         ActiveProvider::Cursor => "cursor",
         ActiveProvider::Bedrock => "bedrock",
         ActiveProvider::OpenRouter => "openrouter",
+        ActiveProvider::CustomOpenAiResponses => "custom-openai-responses",
+        ActiveProvider::CustomAnthropicMessages => "custom-anthropic-messages",
     }
 }
 
@@ -115,6 +135,8 @@ pub fn provider_from_model_key(key: &str) -> Option<ActiveProvider> {
         "cursor" => Some(ActiveProvider::Cursor),
         "bedrock" => Some(ActiveProvider::Bedrock),
         "openrouter" => Some(ActiveProvider::OpenRouter),
+        "custom-openai-responses" => Some(ActiveProvider::CustomOpenAiResponses),
+        "custom-anthropic-messages" => Some(ActiveProvider::CustomAnthropicMessages),
         _ => None,
     }
 }
@@ -138,6 +160,18 @@ pub fn explicit_model_provider_prefix(model: &str) -> Option<(ActiveProvider, &'
         Some((ActiveProvider::Bedrock, "bedrock:", rest))
     } else if let Some(rest) = model.strip_prefix("openrouter:") {
         Some((ActiveProvider::OpenRouter, "openrouter:", rest))
+    } else if let Some(rest) = model.strip_prefix("openai-responses-api:") {
+        Some((
+            ActiveProvider::CustomOpenAiResponses,
+            "openai-responses-api:",
+            rest,
+        ))
+    } else if let Some(rest) = model.strip_prefix("anthropic-messages-api:") {
+        Some((
+            ActiveProvider::CustomAnthropicMessages,
+            "anthropic-messages-api:",
+            rest,
+        ))
     } else {
         None
     }
@@ -214,6 +248,8 @@ pub fn fallback_sequence(active: ActiveProvider) -> Vec<ActiveProvider> {
             ActiveProvider::Cursor,
             ActiveProvider::Bedrock,
             ActiveProvider::OpenRouter,
+            ActiveProvider::CustomOpenAiResponses,
+            ActiveProvider::CustomAnthropicMessages,
         ],
         ActiveProvider::OpenAI => vec![
             ActiveProvider::OpenAI,
@@ -223,6 +259,8 @@ pub fn fallback_sequence(active: ActiveProvider) -> Vec<ActiveProvider> {
             ActiveProvider::Cursor,
             ActiveProvider::Bedrock,
             ActiveProvider::OpenRouter,
+            ActiveProvider::CustomOpenAiResponses,
+            ActiveProvider::CustomAnthropicMessages,
         ],
         ActiveProvider::Copilot => vec![
             ActiveProvider::Copilot,
@@ -233,6 +271,8 @@ pub fn fallback_sequence(active: ActiveProvider) -> Vec<ActiveProvider> {
             ActiveProvider::Cursor,
             ActiveProvider::Bedrock,
             ActiveProvider::OpenRouter,
+            ActiveProvider::CustomOpenAiResponses,
+            ActiveProvider::CustomAnthropicMessages,
         ],
         ActiveProvider::Antigravity => vec![
             ActiveProvider::Antigravity,
@@ -243,6 +283,8 @@ pub fn fallback_sequence(active: ActiveProvider) -> Vec<ActiveProvider> {
             ActiveProvider::Cursor,
             ActiveProvider::Bedrock,
             ActiveProvider::OpenRouter,
+            ActiveProvider::CustomOpenAiResponses,
+            ActiveProvider::CustomAnthropicMessages,
         ],
         ActiveProvider::Gemini => vec![
             ActiveProvider::Gemini,
@@ -253,6 +295,8 @@ pub fn fallback_sequence(active: ActiveProvider) -> Vec<ActiveProvider> {
             ActiveProvider::Cursor,
             ActiveProvider::Bedrock,
             ActiveProvider::OpenRouter,
+            ActiveProvider::CustomOpenAiResponses,
+            ActiveProvider::CustomAnthropicMessages,
         ],
         ActiveProvider::Cursor => vec![
             ActiveProvider::Cursor,
@@ -262,6 +306,8 @@ pub fn fallback_sequence(active: ActiveProvider) -> Vec<ActiveProvider> {
             ActiveProvider::Antigravity,
             ActiveProvider::Gemini,
             ActiveProvider::OpenRouter,
+            ActiveProvider::CustomOpenAiResponses,
+            ActiveProvider::CustomAnthropicMessages,
         ],
         ActiveProvider::Bedrock => vec![
             ActiveProvider::Bedrock,
@@ -272,6 +318,8 @@ pub fn fallback_sequence(active: ActiveProvider) -> Vec<ActiveProvider> {
             ActiveProvider::Gemini,
             ActiveProvider::Cursor,
             ActiveProvider::OpenRouter,
+            ActiveProvider::CustomOpenAiResponses,
+            ActiveProvider::CustomAnthropicMessages,
         ],
         ActiveProvider::OpenRouter => vec![
             ActiveProvider::OpenRouter,
@@ -282,6 +330,8 @@ pub fn fallback_sequence(active: ActiveProvider) -> Vec<ActiveProvider> {
             ActiveProvider::Gemini,
             ActiveProvider::Cursor,
         ],
+        ActiveProvider::CustomOpenAiResponses => vec![ActiveProvider::CustomOpenAiResponses],
+        ActiveProvider::CustomAnthropicMessages => vec![ActiveProvider::CustomAnthropicMessages],
     }
 }
 

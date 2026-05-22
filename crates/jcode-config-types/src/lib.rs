@@ -273,6 +273,13 @@ pub enum NamedProviderType {
         alias = "responses_api"
     )]
     OpenAiResponsesApi,
+    #[serde(
+        alias = "anthropic-messages-api",
+        alias = "anthropic_messages_api",
+        alias = "anthropic-messages",
+        alias = "anthropic_messages"
+    )]
+    AnthropicMessagesApi,
     OpenRouter,
 }
 
@@ -307,14 +314,21 @@ pub struct NamedProviderModelConfig {
 pub struct NamedProviderConfig {
     #[serde(rename = "type")]
     pub provider_type: NamedProviderType,
+    #[serde(alias = "baseUrl")]
     pub base_url: String,
     pub api: Option<String>,
     pub auth: NamedProviderAuth,
+    #[serde(alias = "authHeader")]
     pub auth_header: Option<String>,
+    #[serde(alias = "apiKeyEnv")]
     pub api_key_env: Option<String>,
+    #[serde(alias = "apiKey")]
     pub api_key: Option<String>,
+    #[serde(alias = "envFile")]
     pub env_file: Option<String>,
+    #[serde(alias = "model")]
     pub default_model: Option<String>,
+    #[serde(alias = "requiresApiKey")]
     pub requires_api_key: Option<bool>,
     #[serde(default)]
     pub provider_routing: bool,
@@ -688,6 +702,8 @@ pub struct ProviderConfig {
     pub openai_transport: Option<String>,
     /// OpenAI service tier override (priority|flex)
     pub openai_service_tier: Option<String>,
+    /// OpenAI prompt cache routing key for stable cache locality.
+    pub prompt_cache_key: Option<String>,
     /// OpenAI prompt cache retention override (in_memory|24h)
     pub prompt_cache_retention: Option<String>,
     /// OpenAI native compaction mode: "auto", "explicit", or "off".
@@ -712,6 +728,7 @@ impl Default for ProviderConfig {
             openai_reasoning_effort: Some("low".to_string()),
             openai_transport: None,
             openai_service_tier: Some("priority".to_string()),
+            prompt_cache_key: None,
             prompt_cache_retention: Some("24h".to_string()),
             openai_native_compaction_mode: "auto".to_string(),
             openai_native_compaction_threshold_tokens: 200_000,

@@ -322,11 +322,7 @@ impl App {
                 push_unique(&mut seen, &mut models, current);
             }
 
-            let routes = if !self.remote_model_options.is_empty() {
-                self.remote_model_options.clone()
-            } else {
-                self.build_remote_model_routes_fallback()
-            };
+            let routes = self.remote_model_routes_for_picker();
 
             for route in routes {
                 push_unique(&mut seen, &mut models, route.model);
@@ -378,11 +374,7 @@ impl App {
         );
 
         if self.is_remote {
-            let routes = if !self.remote_model_options.is_empty() {
-                self.remote_model_options.clone()
-            } else {
-                self.build_remote_model_routes_fallback()
-            };
+            let routes = self.remote_model_routes_for_picker();
 
             for route in routes {
                 if route.model == model && route.api_method == "openrouter" {

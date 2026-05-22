@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, mpsc};
+use tokio::task::JoinHandle;
 
 /// Debug events broadcast by local harnesses via debug socket.
 /// These expose the full internal state for debugging/comparison.
@@ -224,19 +225,21 @@ pub struct BackendInfo {
 
 /// Remote connection to jcode server
 pub struct RemoteConnection {
-    reader: BufReader<crate::transport::ReadHalf>,
+    reader: Option<BufReader<crate::transport::ReadHalf>>,
+    event_rx: Option<mpsc::Receiver<RemoteRead>>,
+    reader_task: Option<JoinHandle<()>>,
     writer: Arc<Mutex<WriteHalf>>,
     _dummy_peer: Option<Stream>,
     session_id: Option<String>,
     client_instance_id: Option<String>,
     next_request_id: u64,
     tool_diff: RemoteDiffTracker,
-    line_buffer: String,
     has_loaded_history: bool,
     call_output_tokens_seen: u64,
 }
 
 const DETACHED_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+const REMOTE_EVENT_READER_BUFFER: usize = 256;
 
 pub(crate) trait RemoteEventState {
     fn handle_tool_start(&mut self, id: &str, name: &str);
@@ -259,6 +262,31 @@ pub(crate) struct ReplayRemoteState {
 }
 
 impl RemoteConnection {
+    fn looks_like_recoverable_server_event_fragment(line: &str) -> bool {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('{') || trimmed.starts_with('[') {
+            return false;
+        }
+
+        let has_kv_cache_tail = trimmed.contains("\"message_count\":")
+            && trimmed.contains("\"tool_count\":")
+            && trimmed.contains("\"messages_json_chars\":");
+        let has_numeric_array_tail = trimmed
+            .as_bytes()
+            .first()
+            .is_some_and(|byte| byte.is_ascii_digit());
+        if has_kv_cache_tail && has_numeric_array_tail {
+            return true;
+        }
+
+        let has_history_tail = trimmed.contains("\"provider_name\":")
+            && trimmed.contains("\"provider_model\":")
+            && trimmed.contains("\"server_version\":");
+        let has_json_string_tail = trimmed.contains("\\n") || trimmed.contains("\\\"");
+
+        has_history_tail && has_json_string_tail
+    }
+
     /// Connect to the server
     pub async fn connect() -> Result<Self> {
         Self::connect_with_session(None, None, false, false).await
@@ -281,14 +309,15 @@ impl RemoteConnection {
         let (reader, writer) = stream.into_split();
 
         let mut conn = Self {
-            reader: BufReader::new(reader),
+            reader: Some(BufReader::new(reader)),
+            event_rx: None,
+            reader_task: None,
             writer: Arc::new(Mutex::new(writer)),
             _dummy_peer: None,
             session_id: None,
             client_instance_id: client_instance_id.map(str::to_string),
             next_request_id: 1,
             tool_diff: RemoteDiffTracker::default(),
-            line_buffer: String::new(),
             has_loaded_history: false,
             call_output_tokens_seen: 0,
         };
@@ -884,32 +913,89 @@ impl RemoteConnection {
             .await
     }
 
-    /// Read the next event from the server.
-    pub async fn next_event(&mut self) -> RemoteRead {
+    fn spawn_event_reader(
+        mut reader: BufReader<crate::transport::ReadHalf>,
+        session_id: Option<String>,
+        client_instance_id: Option<String>,
+    ) -> (mpsc::Receiver<RemoteRead>, JoinHandle<()>) {
+        let (tx, rx) = mpsc::channel(REMOTE_EVENT_READER_BUFFER);
+        let handle = tokio::spawn(async move {
+            let mut line_buffer = String::new();
+            loop {
+                let event = Self::read_next_event_from_reader(
+                    &mut reader,
+                    &mut line_buffer,
+                    session_id.as_deref(),
+                    client_instance_id.as_deref(),
+                )
+                .await;
+                let should_stop = matches!(&event, RemoteRead::Disconnected(_));
+                if tx.send(event).await.is_err() || should_stop {
+                    break;
+                }
+            }
+        });
+        (rx, handle)
+    }
+
+    /// Move socket reads into a dedicated task so UI select loops can cancel
+    /// `next_event` without canceling an in-progress newline-framed read.
+    pub fn start_event_reader(&mut self) {
+        if self.event_rx.is_some() {
+            return;
+        }
+        let Some(reader) = self.reader.take() else {
+            return;
+        };
+        let (rx, handle) = Self::spawn_event_reader(
+            reader,
+            self.session_id.clone(),
+            self.client_instance_id.clone(),
+        );
+        self.event_rx = Some(rx);
+        self.reader_task = Some(handle);
+    }
+
+    async fn read_next_event_from_reader(
+        reader: &mut BufReader<crate::transport::ReadHalf>,
+        line_buffer: &mut String,
+        session_id: Option<&str>,
+        client_instance_id: Option<&str>,
+    ) -> RemoteRead {
         loop {
-            self.line_buffer.clear();
-            match self.reader.read_line(&mut self.line_buffer).await {
+            line_buffer.clear();
+            match reader.read_line(line_buffer).await {
                 Ok(0) => {
                     crate::logging::warn(&format!(
                         "RemoteConnection::next_event: peer closed (session_id={:?}, client_instance_id={:?})",
-                        self.session_id, self.client_instance_id
+                        session_id, client_instance_id
                     ));
                     return RemoteRead::Disconnected(RemoteDisconnectReason::PeerClosed);
                 }
                 Ok(_) => {
-                    if self.line_buffer.trim().is_empty() {
+                    if line_buffer.trim().is_empty() {
                         crate::logging::warn(&format!(
                             "RemoteConnection::next_event: skipping blank line (session_id={:?}, client_instance_id={:?})",
-                            self.session_id, self.client_instance_id
+                            session_id, client_instance_id
                         ));
                         continue;
                     }
-                    match serde_json::from_str(&self.line_buffer) {
+                    match serde_json::from_str(line_buffer) {
                         Ok(event) => return RemoteRead::Event(event),
                         Err(error) => {
+                            if Self::looks_like_recoverable_server_event_fragment(line_buffer) {
+                                crate::logging::warn(&format!(
+                                    "RemoteConnection::next_event: skipped recoverable server event fragment error={} line_bytes={} (session_id={:?}, client_instance_id={:?})",
+                                    error,
+                                    line_buffer.len(),
+                                    session_id,
+                                    client_instance_id
+                                ));
+                                continue;
+                            }
                             crate::logging::warn(&format!(
                                 "RemoteConnection::next_event: protocol error={} line={:?} (session_id={:?}, client_instance_id={:?})",
-                                error, self.line_buffer, self.session_id, self.client_instance_id
+                                error, line_buffer, session_id, client_instance_id
                             ));
                             return RemoteRead::Disconnected(RemoteDisconnectReason::Protocol(
                                 error.to_string(),
@@ -920,12 +1006,32 @@ impl RemoteConnection {
                 Err(error) => {
                     crate::logging::warn(&format!(
                         "RemoteConnection::next_event: io error={} (session_id={:?}, client_instance_id={:?})",
-                        error, self.session_id, self.client_instance_id
+                        error, session_id, client_instance_id
                     ));
                     return RemoteRead::Disconnected(RemoteDisconnectReason::Io(error.to_string()));
                 }
             }
         }
+    }
+
+    /// Read the next event from the server.
+    pub async fn next_event(&mut self) -> RemoteRead {
+        self.start_event_reader();
+        if let Some(rx) = self.event_rx.as_mut() {
+            return rx.recv().await.unwrap_or_else(|| {
+                crate::logging::warn(&format!(
+                    "RemoteConnection::next_event: reader task stopped before disconnect event (session_id={:?}, client_instance_id={:?})",
+                    self.session_id, self.client_instance_id
+                ));
+                RemoteRead::Disconnected(RemoteDisconnectReason::Io(
+                    "remote event reader stopped".to_string(),
+                ))
+            });
+        }
+
+        RemoteRead::Disconnected(RemoteDisconnectReason::Io(
+            "remote event reader is unavailable".to_string(),
+        ))
     }
 
     /// Get writer for sending requests
@@ -945,14 +1051,15 @@ impl RemoteConnection {
             .unwrap_or_else(|err| panic!("failed to create dummy socketpair for tests: {}", err));
         let (reader, writer) = a.into_split();
         Self {
-            reader: BufReader::new(reader),
+            reader: Some(BufReader::new(reader)),
+            event_rx: None,
+            reader_task: None,
             writer: Arc::new(Mutex::new(writer)),
             _dummy_peer: Some(b),
             session_id: None,
             client_instance_id: None,
             next_request_id: 1,
             tool_diff: RemoteDiffTracker::default(),
-            line_buffer: String::new(),
             has_loaded_history: false,
             call_output_tokens_seen: 0,
         }
@@ -1011,6 +1118,14 @@ impl RemoteConnection {
     /// Reset per-call output token watermark.
     pub fn reset_call_output_tokens_seen(&mut self) {
         self.call_output_tokens_seen = 0;
+    }
+}
+
+impl Drop for RemoteConnection {
+    fn drop(&mut self) {
+        if let Some(handle) = self.reader_task.take() {
+            handle.abort();
+        }
     }
 }
 
@@ -1123,6 +1238,102 @@ mod tests {
             elapsed
         );
         assert_eq!(remote.next_request_id, 2);
+    }
+
+    #[test]
+    fn kv_cache_request_tail_fragment_is_recoverable() {
+        let fragment = "5874442663,16933904577089131102],\"message_count\":456,\"tool_count\":41,\"messages_json_chars\":622182}\n";
+
+        assert!(RemoteConnection::looks_like_recoverable_server_event_fragment(fragment));
+        assert!(
+            !RemoteConnection::looks_like_recoverable_server_event_fragment(
+                "{\"type\":\"kv_cache_request\",\"message_count\":456,\"tool_count\":41,\"messages_json_chars\":622182}\n"
+            )
+        );
+        assert!(
+            !RemoteConnection::looks_like_recoverable_server_event_fragment("plain invalid line")
+        );
+    }
+
+    #[test]
+    fn history_tail_fragment_is_recoverable() {
+        let fragment = "assert!(shader.contains(\\\"region.region_id\\\"));\\n\",\"provider_name\":\"ccsa\",\"provider_model\":\"gemini-3.5-flash\",\"server_version\":\"v0.12.9-dev\"}\n";
+
+        assert!(RemoteConnection::looks_like_recoverable_server_event_fragment(fragment));
+        assert!(
+            !RemoteConnection::looks_like_recoverable_server_event_fragment(
+                "{\"type\":\"history\",\"provider_name\":\"ccsa\",\"provider_model\":\"gemini-3.5-flash\",\"server_version\":\"v0.12.9-dev\"}\n"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn next_event_skips_kv_cache_request_tail_fragment() {
+        let mut remote = RemoteConnection::dummy();
+        let mut peer = remote
+            ._dummy_peer
+            .take()
+            .expect("dummy remote should retain peer stream");
+
+        peer.write_all(
+            b"5874442663,16933904577089131102],\"message_count\":456,\"tool_count\":41,\"messages_json_chars\":622182}\n",
+        )
+        .await
+        .expect("fragment write should succeed");
+        peer.write_all(b"{\"type\":\"done\",\"id\":42}\n")
+            .await
+            .expect("event write should succeed");
+
+        let event = tokio::time::timeout(Duration::from_secs(1), remote.next_event())
+            .await
+            .expect("next_event should not hang");
+        assert!(matches!(
+            event,
+            RemoteRead::Event(ServerEvent::Done { id: 42 })
+        ));
+    }
+
+    #[tokio::test]
+    async fn background_event_reader_survives_canceled_next_event() {
+        let mut remote = RemoteConnection::dummy();
+        remote.start_event_reader();
+        let mut peer = remote
+            ._dummy_peer
+            .take()
+            .expect("dummy remote should retain peer stream");
+
+        peer.write_all(b"{\"type\":\"text_delta\",\"text\":\"")
+            .await
+            .expect("first partial frame write should succeed");
+
+        let canceled = tokio::time::timeout(Duration::from_millis(10), remote.next_event()).await;
+        assert!(
+            canceled.is_err(),
+            "next_event should still be waiting for the rest of the frame"
+        );
+
+        peer.write_all(b"hello after cancel\"}\n")
+            .await
+            .expect("remaining frame write should succeed");
+        peer.write_all(b"{\"type\":\"done\",\"id\":42}\n")
+            .await
+            .expect("done event write should succeed");
+
+        let event = tokio::time::timeout(Duration::from_secs(1), remote.next_event())
+            .await
+            .expect("next_event should not hang after cancellation");
+        assert!(matches!(
+            event,
+            RemoteRead::Event(ServerEvent::TextDelta { text }) if text == "hello after cancel"
+        ));
+
+        let event = tokio::time::timeout(Duration::from_secs(1), remote.next_event())
+            .await
+            .expect("done event should be readable after full frame");
+        assert!(matches!(
+            event,
+            RemoteRead::Event(ServerEvent::Done { id: 42 })
+        ));
     }
 
     #[tokio::test]

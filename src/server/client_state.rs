@@ -153,46 +153,27 @@ pub(super) async fn handle_get_model_catalog(
     let started = Instant::now();
     let (provider_name, provider_model, available_models, available_model_routes) = {
         let agent_guard = agent.lock().await;
+        let available_model_routes = crate::server::provider_control::merged_available_model_routes(
+            agent_guard.model_routes(),
+        );
+        let available_models = crate::server::provider_control::merged_available_models(
+            agent_guard.available_models_display(),
+            &available_model_routes,
+        );
         (
             Some(agent_guard.provider_name()),
             Some(agent_guard.provider_model()),
-            agent_guard.available_models_display(),
-            agent_guard.model_routes(),
+            available_models,
+            available_model_routes,
         )
     };
 
-    let event = ServerEvent::History {
+    let event = ServerEvent::AvailableModelsUpdated {
         id,
-        session_id: session_id.to_string(),
-        messages: Vec::new(),
-        images: Vec::new(),
         provider_name,
         provider_model,
         available_models,
         available_model_routes,
-        mcp_servers: Vec::new(),
-        skills: Vec::new(),
-        total_tokens: None,
-        all_sessions: Vec::new(),
-        client_count: None,
-        is_canary: None,
-        server_version: None,
-        server_name: None,
-        server_icon: None,
-        server_has_update: None,
-        was_interrupted: None,
-        reload_recovery: None,
-        connection_type: None,
-        status_detail: None,
-        upstream_provider: None,
-        reasoning_effort: None,
-        service_tier: None,
-        subagent_model: None,
-        autoreview_enabled: None,
-        autojudge_enabled: None,
-        compaction_mode: Default::default(),
-        activity: None,
-        side_panel: Default::default(),
     };
     let json = encode_event(&event);
     let mut writer_guard = writer.lock().await;

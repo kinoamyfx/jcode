@@ -1013,6 +1013,8 @@ pub enum ServerEvent {
     /// Available models updated (pushed after auth changes)
     #[serde(rename = "available_models_updated")]
     AvailableModelsUpdated {
+        #[serde(default, skip_serializing_if = "is_zero")]
+        id: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider_name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1169,4 +1171,8 @@ pub enum ServerEvent {
         /// Tool call ID this is associated with
         tool_call_id: String,
     },
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }

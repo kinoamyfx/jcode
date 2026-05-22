@@ -243,6 +243,291 @@ fn test_remote_current_fpt_live_model_uses_fpt_route_not_copilot_without_cache()
 }
 
 #[test]
+fn test_remote_current_named_responses_model_uses_profile_route_not_openrouter() {
+    with_temp_jcode_home(|| {
+        let config_path = crate::config::Config::path().expect("config path");
+        std::fs::create_dir_all(config_path.parent().expect("config parent"))
+            .expect("create config parent");
+        std::fs::write(
+            &config_path,
+            r#"
+            [provider]
+            default_provider = "ccs"
+            default_model = "gpt-5.5"
+
+            [providers.ccs]
+            type = "openai-responses-api"
+            base_url = "http://127.0.0.1:5000/v1"
+            auth = "none"
+            default_model = "gpt-5.5"
+            requires_api_key = false
+
+            [[providers.ccs.models]]
+            id = "gpt-5.5"
+            "#,
+        )
+        .expect("write config");
+        crate::config::Config::invalidate_cache();
+
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.remote_provider_name = Some("ccs".to_string());
+        app.remote_available_entries = vec!["gpt-5.5".to_string()];
+        app.remote_model_options.clear();
+
+        let routes = app.build_remote_model_routes_fallback();
+
+        assert!(
+            routes.iter().any(|route| {
+                route.model == "gpt-5.5"
+                    && route.provider == "ccs"
+                    && route.api_method == "openai-responses-api:ccs"
+                    && route.available
+            }),
+            "remote fallback should preserve ccs Responses route, got {routes:?}"
+        );
+        assert!(
+            !routes
+                .iter()
+                .any(|route| route.model == "gpt-5.5" && route.api_method == "openrouter"),
+            "remote fallback must not guess OpenRouter for ccs current model: {routes:?}"
+        );
+
+        crate::config::Config::invalidate_cache();
+    });
+}
+
+#[test]
+fn test_remote_named_responses_picker_uses_ccs_route_without_openrouter_or_stale_duplicates() {
+    with_temp_jcode_home(|| {
+        let config_path = crate::config::Config::path().expect("config path");
+        std::fs::create_dir_all(config_path.parent().expect("config parent"))
+            .expect("create config parent");
+        std::fs::write(
+            &config_path,
+            r#"
+            [provider]
+            default_provider = "ccs"
+            default_model = "gpt-5.5"
+
+            [providers.ccs]
+            type = "openai-responses-api"
+            base_url = "http://127.0.0.1:5000/v1"
+            auth = "none"
+            default_model = "gpt-5.5"
+            requires_api_key = false
+
+            [[providers.ccs.models]]
+            id = "gpt-5.5"
+            "#,
+        )
+        .expect("write config");
+        crate::config::Config::invalidate_cache();
+
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.remote_provider_name = Some("ccs".to_string());
+        app.remote_provider_model = Some("gpt-5.5".to_string());
+        app.remote_available_entries = vec!["gpt-5.5".to_string()];
+        app.remote_model_options = vec![crate::provider::ModelRoute {
+            model: "gpt-5.5".to_string(),
+            provider: "ccs".to_string(),
+            api_method: "openai-responses-api:ccs".to_string(),
+            available: true,
+            detail: "http://127.0.0.1:5000/v1 · responses".to_string(),
+            cheapness: None,
+        }];
+
+        let snapshot = app.debug_model_picker_live_json(Some(50));
+        let value: serde_json::Value =
+            serde_json::from_str(&snapshot).expect("picker snapshot json");
+        let raw_routes = value["raw_routes"]
+            .as_array()
+            .expect("raw routes should be present");
+
+        assert!(
+            raw_routes.iter().any(|route| {
+                route["model"] == "gpt-5.5"
+                    && route["provider"] == "ccs"
+                    && route["api_method"] == "openai-responses-api:ccs"
+                    && route["available"] == true
+            }),
+            "materialized picker should expose ccs Responses route: {value:#}"
+        );
+        assert!(
+            !raw_routes
+                .iter()
+                .any(|route| route["api_method"].as_str() == Some("openrouter")),
+            "ccs remote picker must not include OpenRouter routes: {value:#}"
+        );
+        assert!(
+            !raw_routes.iter().any(|route| {
+                route["model"] == "gpt-5.5"
+                    && route["provider"] == "OpenAI-compatible"
+                    && route["api_method"]
+                        .as_str()
+                        .map(|method| method.starts_with("openai-compatible"))
+                        .unwrap_or(false)
+            }),
+            "ccs remote picker should not show stale generic duplicate gpt-5.5 route: {value:#}"
+        );
+
+        crate::config::Config::invalidate_cache();
+    });
+}
+
+#[test]
+fn test_remote_picker_fallback_includes_static_custom_anthropic_profile_route() {
+    with_temp_jcode_home(|| {
+        let config_path = crate::config::Config::path().expect("config path");
+        std::fs::create_dir_all(config_path.parent().expect("config parent"))
+            .expect("create config parent");
+        std::fs::write(
+            &config_path,
+            r#"
+            [providers.ccsa]
+            type = "anthropic-messages-api"
+            base_url = "http://127.0.0.1:5000/v1"
+            auth = "none"
+            default_model = "claude-sonnet-4-6"
+            requires_api_key = false
+
+            [[providers.ccsa.models]]
+            id = "claude-sonnet-4-6"
+            "#,
+        )
+        .expect("write config");
+        crate::config::Config::invalidate_cache();
+
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.remote_provider_name = Some("ccs".to_string());
+        app.remote_provider_model = Some("gpt-5.5".to_string());
+        app.remote_available_entries = vec![
+            "gpt-5.5".to_string(),
+            "claude-sonnet-4-6".to_string(),
+        ];
+        app.remote_model_options.clear();
+
+        let snapshot = app.debug_model_picker_live_json(Some(50));
+        let value: serde_json::Value =
+            serde_json::from_str(&snapshot).expect("picker snapshot json");
+        let raw_routes = value["raw_routes"]
+            .as_array()
+            .expect("raw routes should be present");
+
+        assert!(
+            raw_routes.iter().any(|route| {
+                route["model"] == "claude-sonnet-4-6"
+                    && route["provider"] == "ccsa"
+                    && route["api_method"] == "anthropic-messages-api:ccsa"
+                    && route["available"] == true
+            }),
+            "remote fallback should expose configured custom Anthropic route: {value:#}"
+        );
+
+        crate::config::Config::invalidate_cache();
+    });
+}
+
+#[test]
+fn test_remote_current_named_anthropic_model_uses_profile_context_and_no_openrouter() {
+    with_temp_jcode_home(|| {
+        let config_path = crate::config::Config::path().expect("config path");
+        std::fs::create_dir_all(config_path.parent().expect("config parent"))
+            .expect("create config parent");
+        std::fs::write(
+            &config_path,
+            r#"
+            [provider]
+            default_provider = "ccsa"
+            default_model = "gemini-3.5-flash"
+
+            [providers.ccsa]
+            type = "anthropic-messages-api"
+            base_url = "http://127.0.0.1:5000/v1"
+            auth = "none"
+            default_model = "claude-sonnet-4-6"
+            requires_api_key = false
+
+            [[providers.ccsa.models]]
+            id = "claude-sonnet-4-6"
+            context_window = 800000
+
+            [[providers.ccsa.models]]
+            id = "gemini-3.5-flash"
+            context_window = 800000
+            "#,
+        )
+        .expect("write config");
+        crate::config::Config::invalidate_cache();
+        let prev_openrouter_key = std::env::var_os("OPENROUTER_API_KEY");
+        crate::env::set_var("OPENROUTER_API_KEY", "test-openrouter-key");
+        crate::auth::AuthStatus::invalidate_cache();
+
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.remote_provider_name = Some("ccsa".to_string());
+        app.remote_provider_model = Some("gemini-3.5-flash".to_string());
+        app.remote_available_entries = vec![
+            "gpt-5.5".to_string(),
+            "claude-sonnet-4-6".to_string(),
+            "gemini-3.5-flash".to_string(),
+        ];
+        app.remote_model_options.clear();
+        app.update_context_limit_for_model("gemini-3.5-flash");
+
+        assert_eq!(app.context_limit, 800_000);
+
+        let routes = app.build_remote_model_routes_fallback();
+        assert!(
+            routes.iter().any(|route| {
+                route.model == "gemini-3.5-flash"
+                    && route.provider == "ccsa"
+                    && route.api_method == "anthropic-messages-api:ccsa"
+                    && route.available
+            }),
+            "remote fallback should preserve ccsa Messages route, got {routes:?}"
+        );
+        assert!(
+            !routes
+                .iter()
+                .any(|route| route.model == "gemini-3.5-flash" && route.api_method == "openrouter"),
+            "remote fallback must not guess OpenRouter for ccsa current model: {routes:?}"
+        );
+
+        let snapshot = app.debug_model_picker_live_json(Some(50));
+        let value: serde_json::Value =
+            serde_json::from_str(&snapshot).expect("picker snapshot json");
+        let raw_routes = value["raw_routes"]
+            .as_array()
+            .expect("raw routes should be present");
+        assert!(
+            raw_routes.iter().any(|route| {
+                route["model"] == "gemini-3.5-flash"
+                    && route["provider"] == "ccsa"
+                    && route["api_method"] == "anthropic-messages-api:ccsa"
+            }),
+            "materialized picker should expose ccsa Messages route: {value:#}"
+        );
+        assert!(
+            !raw_routes
+                .iter()
+                .any(|route| route["api_method"].as_str() == Some("openrouter")),
+            "ccsa picker must not show OpenRouter while a custom profile is active: {value:#}"
+        );
+
+        if let Some(prev_openrouter_key) = prev_openrouter_key {
+            crate::env::set_var("OPENROUTER_API_KEY", prev_openrouter_key);
+        } else {
+            crate::env::remove_var("OPENROUTER_API_KEY");
+        }
+        crate::auth::AuthStatus::invalidate_cache();
+        crate::config::Config::invalidate_cache();
+    });
+}
+
+#[test]
 fn test_model_picker_ctrl_d_bedrock_selection_saves_bedrock_default() {
     with_temp_jcode_home(|| {
         let mut app = create_test_app();

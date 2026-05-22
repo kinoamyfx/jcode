@@ -1,12 +1,12 @@
 use super::events::desktop_event_from_server_value;
 use super::*;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::io::{self, BufRead, BufReader, Write};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(unix)]
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(unix)]
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -198,6 +198,36 @@ fn desktop_event_parser_maps_streaming_server_events() {
             reasoning_effort: Some("high".to_string()),
             service_tier: Some("priority".to_string()),
             compaction_mode: Some("semantic".to_string()),
+        })
+    );
+    assert_eq!(
+        desktop_event_from_server_value(&json!({
+            "type": "available_models_updated",
+            "provider_name": "ccsa",
+            "provider_model": "gemini-3.5-flash",
+            "available_model_routes": [
+                {
+                    "model": "gemini-3.5-flash",
+                    "provider": "ccsa",
+                    "api_method": "anthropic-messages-api:ccsa",
+                    "available": true,
+                    "detail": "http://127.0.0.1:5000/v1 · messages"
+                }
+            ]
+        })),
+        Some(DesktopSessionEvent::ModelCatalog {
+            current_model: Some("gemini-3.5-flash".to_string()),
+            provider_name: Some("ccsa".to_string()),
+            models: vec![DesktopModelChoice {
+                model: "gemini-3.5-flash".to_string(),
+                provider: Some("ccsa".to_string()),
+                api_method: Some("anthropic-messages-api:ccsa".to_string()),
+                detail: Some("http://127.0.0.1:5000/v1 · messages".to_string()),
+                available: true,
+            }],
+            reasoning_effort: None,
+            service_tier: None,
+            compaction_mode: None,
         })
     );
     assert_eq!(
@@ -451,11 +481,9 @@ fn desktop_worker_rejects_reconnect_session_id_mismatch() -> Result<()> {
         "session_desktop_reload_fake"
     );
     let events = event_rx.try_iter().collect::<Vec<_>>();
-    assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, DesktopSessionEvent::Reloading { .. }))
-    );
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, DesktopSessionEvent::Reloading { .. })));
     assert!(
         !events
             .iter()

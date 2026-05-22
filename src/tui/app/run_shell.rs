@@ -280,6 +280,7 @@ impl App {
             }
             status_spinner_renderer.invalidate();
             needs_redraw = true;
+            remote_conn.start_event_reader();
 
             let mut bus_receiver_remote = Bus::global().subscribe();
 

@@ -157,12 +157,20 @@ pub(crate) fn configure_provider_profile(
     let provider_type = match options.protocol {
         ProviderProtocolArg::Chat => NamedProviderType::OpenAiCompatible,
         ProviderProtocolArg::Responses => NamedProviderType::OpenAiResponsesApi,
+        ProviderProtocolArg::AnthropicMessages => NamedProviderType::AnthropicMessagesApi,
     };
     if matches!(provider_type, NamedProviderType::OpenAiResponsesApi)
         && (options.provider_routing || options.model_catalog)
     {
         anyhow::bail!(
             "--protocol responses cannot be combined with --provider-routing or --model-catalog"
+        );
+    }
+    if matches!(provider_type, NamedProviderType::AnthropicMessagesApi)
+        && (options.provider_routing || options.model_catalog)
+    {
+        anyhow::bail!(
+            "--protocol anthropic-messages cannot be combined with --provider-routing or --model-catalog"
         );
     }
 
@@ -427,6 +435,7 @@ fn append_profile_section(
     content.push_str(match profile.provider_type {
         NamedProviderType::OpenAiCompatible => "type = \"openai-compatible\"\n",
         NamedProviderType::OpenAiResponsesApi => "type = \"openai-responses-api\"\n",
+        NamedProviderType::AnthropicMessagesApi => "type = \"anthropic-messages-api\"\n",
         NamedProviderType::OpenRouter => "type = \"openrouter\"\n",
     });
     content.push_str(&format!("base_url = {}\n", toml_quote(&profile.base_url)));
@@ -768,5 +777,32 @@ mod tests {
         let parsed: Config = toml::from_str(&config).expect("valid config");
         let profile = parsed.providers.get("responses-api").expect("profile");
         assert_eq!(profile.provider_type, NamedProviderType::OpenAiResponsesApi);
+    }
+
+    #[test]
+    fn provider_add_can_write_anthropic_messages_api_profile() {
+        let _lock = crate::storage::lock_test_env();
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+        let mut options = base_options();
+        options.name = "claude-gateway".to_string();
+        options.protocol = ProviderProtocolArg::AnthropicMessages;
+        options.auth = Some(ProviderAuthArg::ApiKey);
+        options.auth_header = Some("x-api-key".to_string());
+        options.set_default = false;
+
+        configure_provider_profile(options).expect("configure anthropic messages provider");
+        let config = std::fs::read_to_string(temp.path().join("config.toml")).expect("config");
+        assert!(config.contains("type = \"anthropic-messages-api\""));
+        assert!(config.contains("auth = \"header\""));
+        assert!(config.contains("auth_header = \"x-api-key\""));
+
+        let parsed: Config = toml::from_str(&config).expect("valid config");
+        let profile = parsed.providers.get("claude-gateway").expect("profile");
+        assert_eq!(
+            profile.provider_type,
+            NamedProviderType::AnthropicMessagesApi
+        );
+        assert_eq!(profile.auth, NamedProviderAuth::Header);
     }
 }

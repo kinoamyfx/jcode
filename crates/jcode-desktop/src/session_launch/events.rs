@@ -150,20 +150,7 @@ pub(super) fn desktop_event_from_server_value(value: &Value) -> Option<DesktopSe
             },
         )),
         "history" => model_catalog_event_from_server_value(value),
-        "available_models_updated" => Some(DesktopSessionEvent::ModelCatalog {
-            current_model: value
-                .get("provider_model")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned),
-            provider_name: value
-                .get("provider_name")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned),
-            models: model_choices_from_server_value(value),
-            reasoning_effort: None,
-            service_tier: None,
-            compaction_mode: None,
-        }),
+        "available_models_updated" => model_catalog_event_from_server_value(value),
         "stdin_request" => Some(DesktopSessionEvent::StdinRequest {
             request_id: non_empty_server_str(value, "request_id")?.to_string(),
             prompt: value

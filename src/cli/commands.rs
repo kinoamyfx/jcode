@@ -1274,6 +1274,7 @@ fn cli_api_method_display(raw: &str) -> &str {
         "api-key" | "openai-api-key" => "api key",
         method if method.starts_with("openai-compatible") => "api key",
         method if method.starts_with("openai-responses-api") => "responses",
+        method if method.starts_with("anthropic-messages-api") => "messages",
         method => method
             .split_once(':')
             .map(|(method, _)| method)

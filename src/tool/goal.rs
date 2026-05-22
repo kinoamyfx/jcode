@@ -2,7 +2,7 @@
 
 use super::{Tool, ToolContext, ToolOutput};
 use crate::bus::{Bus, BusEvent, SidePanelUpdated};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -66,7 +66,7 @@ struct GoalInput {
     #[serde(default)]
     success_criteria: Option<Vec<String>>,
     #[serde(default)]
-    milestones: Option<Vec<crate::goal::GoalMilestone>>,
+    milestones: Option<Vec<Value>>,
     #[serde(default)]
     next_steps: Option<Vec<String>>,
     #[serde(default)]
@@ -84,6 +84,21 @@ struct GoalInput {
 fn goal_step_schema() -> Value {
     json!({
         "type": "object",
+        "required": ["id", "content"],
+        "properties": {
+            "id": {
+                "type": "string",
+                "description": "Stable step ID, for example `step-implement-first-screen`."
+            },
+            "content": {
+                "type": "string",
+                "description": "Step description."
+            },
+            "status": {
+                "type": "string",
+                "description": "Step status, for example `pending`, `in_progress`, `completed`, or `cancelled`."
+            }
+        },
         "additionalProperties": true
     })
 }
@@ -91,7 +106,20 @@ fn goal_step_schema() -> Value {
 fn goal_milestone_schema() -> Value {
     json!({
         "type": "object",
+        "required": ["id", "title"],
         "properties": {
+            "id": {
+                "type": "string",
+                "description": "Stable milestone ID, for example `milestone-readable-first-screen`."
+            },
+            "title": {
+                "type": "string",
+                "description": "Milestone title."
+            },
+            "status": {
+                "type": "string",
+                "description": "Milestone status, for example `pending`, `in_progress`, `completed`, or `cancelled`."
+            },
             "steps": {
                 "type": "array",
                 "items": goal_step_schema()
@@ -99,6 +127,58 @@ fn goal_milestone_schema() -> Value {
         },
         "additionalProperties": true
     })
+}
+
+fn require_string_field(value: &Value, path: &str, field: &str) -> Result<()> {
+    match value.get(field) {
+        Some(Value::String(text)) if !text.trim().is_empty() => Ok(()),
+        Some(_) => anyhow::bail!("{}.{} must be a non-empty string", path, field),
+        None => anyhow::bail!("{}.{} is required", path, field),
+    }
+}
+
+fn validate_goal_milestone_value(value: &Value, index: usize) -> Result<()> {
+    let path = format!("milestones[{index}]");
+    let object = value
+        .as_object()
+        .ok_or_else(|| anyhow::anyhow!("{path} must be an object"))?;
+    require_string_field(value, &path, "id")?;
+    require_string_field(value, &path, "title")?;
+
+    if let Some(steps) = object.get("steps") {
+        let steps = steps
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("{path}.steps must be an array"))?;
+        for (step_index, step) in steps.iter().enumerate() {
+            let step_path = format!("{path}.steps[{step_index}]");
+            if !step.is_object() {
+                anyhow::bail!("{step_path} must be an object");
+            }
+            require_string_field(step, &step_path, "id")?;
+            require_string_field(step, &step_path, "content")?;
+        }
+    }
+
+    Ok(())
+}
+
+fn parse_goal_milestones(
+    raw: Option<Vec<Value>>,
+) -> Result<Option<Vec<crate::goal::GoalMilestone>>> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+
+    let mut milestones = Vec::with_capacity(raw.len());
+    for (index, value) in raw.into_iter().enumerate() {
+        validate_goal_milestone_value(&value, index)?;
+        milestones.push(
+            serde_json::from_value(value)
+                .with_context(|| format!("invalid milestones[{index}]"))?,
+        );
+    }
+
+    Ok(Some(milestones))
 }
 
 #[async_trait]
@@ -144,6 +224,7 @@ impl Tool for GoalTool {
         let action_label = params.action.clone();
         let goal_id_label = params.id.clone().unwrap_or_else(|| "<none>".to_string());
         let working_dir = ctx.working_dir.as_deref();
+        let milestones = parse_goal_milestones(params.milestones.clone())?;
         let display = params
             .display
             .as_deref()
@@ -184,7 +265,7 @@ impl Tool for GoalTool {
                         description: params.description.clone(),
                         why: params.why.clone(),
                         success_criteria: params.success_criteria.unwrap_or_default(),
-                        milestones: params.milestones.unwrap_or_default(),
+                        milestones: milestones.clone().unwrap_or_default(),
                         next_steps: params.next_steps.unwrap_or_default(),
                         blockers: params.blockers.unwrap_or_default(),
                         current_milestone_id: params.current_milestone_id.clone(),
@@ -296,7 +377,7 @@ impl Tool for GoalTool {
                         why: params.why.clone(),
                         status,
                         success_criteria: params.success_criteria.clone(),
-                        milestones: params.milestones.clone(),
+                        milestones: milestones.clone(),
                         next_steps: params.next_steps.clone(),
                         blockers: params.blockers.clone(),
                         current_milestone_id: if params.current_milestone_id.is_some() {

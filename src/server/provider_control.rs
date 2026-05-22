@@ -3,7 +3,10 @@
 use crate::agent::Agent;
 use crate::auth::lifecycle::{AuthActivationRequest, AuthActivationResult};
 use crate::protocol::{AuthChanged, ServerEvent};
-use crate::provider::{ModelCatalogRefreshSummary, ModelRoute, Provider};
+use crate::provider::{
+    ModelCatalogRefreshSummary, ModelRoute, Provider, dedupe_model_routes,
+    listable_model_names_from_routes, named_provider_static_routes,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock, mpsc};
@@ -26,22 +29,55 @@ struct AvailableModelsSnapshot {
 
 impl AvailableModelsSnapshot {
     fn from_agent(agent: &Agent) -> Self {
+        let available_model_routes = merged_available_model_routes(agent.model_routes());
+        let available_models =
+            merged_available_models(agent.available_models_display(), &available_model_routes);
         Self {
             provider_name: Some(agent.provider_name()),
             provider_model: Some(agent.provider_model()),
-            available_models: agent.available_models_display(),
-            available_model_routes: agent.model_routes(),
+            available_models,
+            available_model_routes,
         }
     }
 
     fn into_event(self) -> ServerEvent {
         ServerEvent::AvailableModelsUpdated {
+            id: 0,
             provider_name: self.provider_name,
             provider_model: self.provider_model,
             available_models: self.available_models,
             available_model_routes: self.available_model_routes,
         }
     }
+}
+
+pub(super) fn configured_named_provider_static_routes() -> Vec<ModelRoute> {
+    crate::config::config()
+        .providers
+        .iter()
+        .flat_map(|(name, profile)| named_provider_static_routes(name, profile))
+        .collect()
+}
+
+pub(super) fn merged_available_model_routes(mut routes: Vec<ModelRoute>) -> Vec<ModelRoute> {
+    routes.extend(configured_named_provider_static_routes());
+    dedupe_model_routes(routes)
+}
+
+pub(super) fn merged_available_models(
+    mut models: Vec<String>,
+    available_model_routes: &[ModelRoute],
+) -> Vec<String> {
+    let mut seen = models
+        .iter()
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>();
+    for model in listable_model_names_from_routes(available_model_routes) {
+        if seen.insert(model.clone()) {
+            models.push(model);
+        }
+    }
+    models
 }
 
 fn available_models_updated_event_from_agent(agent: &Agent) -> ServerEvent {
@@ -279,11 +315,16 @@ pub(super) async fn handle_cycle_model(
         if result.is_ok() {
             agent_guard.reset_provider_session();
         }
-        result.map(|_| (agent_guard.provider_model(), agent_guard.provider_name()))
+        result.map(|_| {
+            let updated = agent_guard.provider_model();
+            let pname = agent_guard.provider_name();
+            let models_event = available_models_updated_event_from_agent(&agent_guard);
+            (updated, pname, models_event)
+        })
     };
 
     match result {
-        Ok((updated, pname)) => {
+        Ok((updated, pname, models_event)) => {
             crate::telemetry::record_model_switch();
             let _ = client_event_tx.send(ServerEvent::ModelChanged {
                 id,
@@ -291,6 +332,7 @@ pub(super) async fn handle_cycle_model(
                 provider_name: Some(pname),
                 error: None,
             });
+            let _ = client_event_tx.send(models_event);
         }
         Err(e) => {
             let _ = client_event_tx.send(ServerEvent::ModelChanged {
@@ -353,11 +395,16 @@ pub(super) async fn handle_set_model(
         if result.is_ok() {
             agent_guard.reset_provider_session();
         }
-        result.map(|_| (agent_guard.provider_model(), agent_guard.provider_name()))
+        result.map(|_| {
+            let updated = agent_guard.provider_model();
+            let pname = agent_guard.provider_name();
+            let models_event = available_models_updated_event_from_agent(&agent_guard);
+            (updated, pname, models_event)
+        })
     };
 
     match result {
-        Ok((updated, pname)) => {
+        Ok((updated, pname, models_event)) => {
             crate::telemetry::record_model_switch();
             let _ = client_event_tx.send(ServerEvent::ModelChanged {
                 id,
@@ -365,6 +412,7 @@ pub(super) async fn handle_set_model(
                 provider_name: Some(pname),
                 error: None,
             });
+            let _ = client_event_tx.send(models_event);
         }
         Err(e) => {
             let _ = client_event_tx.send(ServerEvent::ModelChanged {

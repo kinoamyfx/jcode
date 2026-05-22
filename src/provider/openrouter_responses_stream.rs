@@ -145,6 +145,7 @@ async fn stream_response(
 
     let mut stream = OpenAIResponsesStream::new(response.bytes_stream());
     let mut saw_message_end = false;
+    let mut saw_stream_activity = false;
     const SSE_CHUNK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 
     loop {
@@ -169,16 +170,36 @@ async fn stream_response(
         if matches!(event, StreamEvent::MessageEnd { .. }) {
             saw_message_end = true;
         }
+        if is_responses_stream_activity_event(&event) {
+            saw_stream_activity = true;
+        }
         let is_error = matches!(event, StreamEvent::Error { .. });
         if tx.send(Ok(event)).await.is_err() {
             return Ok(());
         }
         if is_error {
-            break;
+            return Ok(());
         }
     }
 
     if !saw_message_end {
+        if saw_stream_activity {
+            crate::logging::warn(&format!(
+                "OpenAI Responses API stream ended without completion marker after activity; synthesizing message end (endpoint={}, model={}, auth={})",
+                url,
+                model,
+                auth.label()
+            ));
+            if tx
+                .send(Ok(StreamEvent::MessageEnd { stop_reason: None }))
+                .await
+                .is_err()
+            {
+                return Ok(());
+            }
+            return Ok(());
+        }
+
         anyhow::bail!(
             "OpenAI Responses API stream ended before message completion marker\n  endpoint: {}\n  model: {}\n  auth: {}",
             url,
@@ -188,4 +209,38 @@ async fn stream_response(
     }
 
     Ok(())
+}
+
+fn is_responses_stream_activity_event(event: &StreamEvent) -> bool {
+    match event {
+        StreamEvent::TextDelta(text) | StreamEvent::ThinkingDelta(text) => !text.is_empty(),
+        StreamEvent::ToolInputDelta(delta) => !delta.is_empty(),
+        StreamEvent::ToolResult { content, .. } => !content.is_empty(),
+        StreamEvent::GeneratedImage { .. }
+        | StreamEvent::ToolUseStart { .. }
+        | StreamEvent::ToolUseEnd
+        | StreamEvent::ThinkingEnd
+        | StreamEvent::ThinkingDone { .. }
+        | StreamEvent::Compaction { .. }
+        | StreamEvent::NativeToolCall { .. } => true,
+        StreamEvent::TokenUsage {
+            input_tokens,
+            output_tokens,
+            cache_read_input_tokens,
+            cache_creation_input_tokens,
+        } => {
+            input_tokens.is_some()
+                || output_tokens.is_some()
+                || cache_read_input_tokens.is_some()
+                || cache_creation_input_tokens.is_some()
+        }
+        StreamEvent::ThinkingStart
+        | StreamEvent::MessageEnd { .. }
+        | StreamEvent::ConnectionType { .. }
+        | StreamEvent::ConnectionPhase { .. }
+        | StreamEvent::StatusDetail { .. }
+        | StreamEvent::Error { .. }
+        | StreamEvent::SessionId(_)
+        | StreamEvent::UpstreamProvider { .. } => false,
+    }
 }

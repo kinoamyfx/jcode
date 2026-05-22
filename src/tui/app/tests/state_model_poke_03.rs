@@ -58,6 +58,41 @@ fn test_open_model_picker_without_routes_shows_actionable_guidance() {
     assert!(last.content.contains("/model"));
 }
 
+#[test]
+fn test_simplified_model_picker_hides_openrouter_when_not_configured() {
+    with_temp_jcode_home(|| {
+        let _guard = AzureLoginEnvGuard::save(&[
+            "OPENROUTER_API_KEY",
+            "JCODE_OPENROUTER_ALLOW_NO_AUTH",
+            "JCODE_OPENROUTER_API_KEY_NAME",
+            "JCODE_OPENROUTER_ENV_FILE",
+            "JCODE_OPENROUTER_DYNAMIC_BEARER_PROVIDER",
+        ]);
+        crate::auth::AuthStatus::invalidate_cache();
+
+        let provider: Arc<dyn Provider> = Arc::new(MixedModelRoutesProvider {
+            model: StdArc::new(StdMutex::new("gpt-5.5".to_string())),
+        });
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let registry = rt.block_on(crate::tool::Registry::new(provider.clone()));
+        let app = App::new_for_test_harness(provider, registry);
+        let routes = app.simplified_model_routes_for_picker("gpt-5.5");
+
+        assert!(
+            !routes.iter().any(|route| route.api_method == "openrouter"),
+            "simplified /model should not surface OpenRouter routes without OpenRouter credentials: {routes:?}"
+        );
+        assert!(
+            routes.iter().any(|route| {
+                route.model == "Qwen/Qwen3-Coder-480B-A35B-Instruct"
+                    && route.provider == "Chutes"
+                    && route.api_method == "openai-compatible:chutes"
+            }),
+            "simplified /model should keep concrete non-OpenRouter provider routes: {routes:?}"
+        );
+    });
+}
+
 #[derive(Clone)]
 struct CountingModelRoutesProvider {
     calls: StdArc<AtomicUsize>,

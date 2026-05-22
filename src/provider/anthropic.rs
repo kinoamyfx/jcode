@@ -18,6 +18,7 @@ use jcode_provider_core::{
     anthropic_strip_1m_suffix as strip_1m_suffix,
 };
 use reqwest::Client;
+use reqwest::header::HeaderName;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -403,6 +404,27 @@ struct CachedCredentials {
     access_token: String,
     refresh_token: String,
     expires_at: i64,
+}
+
+#[derive(Clone)]
+enum AnthropicAuth {
+    Bearer {
+        token: String,
+        label: String,
+    },
+    HeaderValue {
+        header_name: HeaderName,
+        value: String,
+        label: String,
+    },
+}
+
+impl AnthropicAuth {
+    fn label(&self) -> &str {
+        match self {
+            Self::Bearer { label, .. } | Self::HeaderValue { label, .. } => label,
+        }
+    }
 }
 
 /// Direct Anthropic API provider
@@ -1031,6 +1053,15 @@ impl Provider for AnthropicProvider {
         self.available_models_for_switching()
     }
 
+    fn model_routes(&self) -> Vec<crate::provider::ModelRoute> {
+        Vec::new()
+    }
+
+    fn context_window(&self) -> usize {
+        crate::provider::context_limit_for_model_with_provider(&self.model(), Some(self.name()))
+            .unwrap_or(crate::provider::DEFAULT_CONTEXT_LIMIT)
+    }
+
     async fn prefetch_models(&self) -> Result<()> {
         let (token, is_oauth) = self.get_access_token().await?;
         if token.trim().is_empty() {
@@ -1364,6 +1395,43 @@ async fn stream_response(
     model_name: &str,
     oauth_session_id: &str,
 ) -> Result<()> {
+    let auth = if is_oauth {
+        AnthropicAuth::Bearer {
+            token,
+            label: "Claude OAuth".to_string(),
+        }
+    } else {
+        AnthropicAuth::HeaderValue {
+            header_name: HeaderName::from_static("x-api-key"),
+            value: token,
+            label: "ANTHROPIC_API_KEY".to_string(),
+        }
+    };
+    let url = if is_oauth { API_URL_OAUTH } else { API_URL };
+    stream_response_to_url(
+        client,
+        url,
+        Arc::new(auth),
+        request,
+        tx,
+        model_name,
+        is_oauth,
+        oauth_session_id,
+    )
+    .await
+}
+
+/// Stream the response from an Anthropic Messages-compatible endpoint.
+async fn stream_response_to_url(
+    client: Client,
+    url: &str,
+    auth: Arc<AnthropicAuth>,
+    request: ApiRequest,
+    tx: mpsc::Sender<Result<StreamEvent>>,
+    model_name: &str,
+    is_oauth: bool,
+    oauth_session_id: &str,
+) -> Result<()> {
     use crate::message::ConnectionPhase;
     if std::env::var("JCODE_ANTHROPIC_DEBUG")
         .map(|v| v == "1")
@@ -1380,9 +1448,6 @@ async fn stream_response(
         .await;
 
     let connect_start = std::time::Instant::now();
-    // Build request with appropriate auth headers
-    let url = if is_oauth { API_URL_OAUTH } else { API_URL };
-
     let mut req = client
         .post(url)
         .header("anthropic-version", API_VERSION)
@@ -1396,36 +1461,56 @@ async fn stream_response(
             },
         );
 
-    if is_oauth {
-        // OAuth tokens require:
-        // 1. Bearer auth (NOT x-api-key)
-        // 2. User-Agent matching Claude CLI
-        // 3. Multiple beta headers
-        // 4. ?beta=true query param (in URL above)
-        req = apply_oauth_attribution_headers(
-            req.header("Authorization", format!("Bearer {}", token))
-                .header("User-Agent", CLAUDE_CLI_USER_AGENT)
-                .header("anthropic-beta", oauth_beta_headers(model_name)),
-            oauth_session_id,
-        );
-    } else {
-        // Direct API keys use x-api-key
-        // Include prompt-caching beta header
-        req = req.header("x-api-key", &token).header(
-            "anthropic-beta",
-            if is_1m_model(model_name) {
-                "prompt-caching-2024-07-31,context-1m-2025-08-07"
-            } else {
-                "prompt-caching-2024-07-31"
-            },
-        );
+    match auth.as_ref() {
+        AnthropicAuth::Bearer { token, .. } if is_oauth => {
+            // OAuth tokens require:
+            // 1. Bearer auth (NOT x-api-key)
+            // 2. User-Agent matching Claude CLI
+            // 3. Multiple beta headers
+            // 4. ?beta=true query param (in URL above)
+            req = apply_oauth_attribution_headers(
+                req.header("Authorization", format!("Bearer {}", token))
+                    .header("User-Agent", CLAUDE_CLI_USER_AGENT)
+                    .header("anthropic-beta", oauth_beta_headers(model_name)),
+                oauth_session_id,
+            );
+        }
+        AnthropicAuth::Bearer { token, .. } => {
+            req = req.bearer_auth(token).header(
+                "anthropic-beta",
+                if is_1m_model(model_name) {
+                    "prompt-caching-2024-07-31,context-1m-2025-08-07"
+                } else {
+                    "prompt-caching-2024-07-31"
+                },
+            );
+        }
+        AnthropicAuth::HeaderValue {
+            header_name, value, ..
+        } => {
+            req = req.header(header_name, value).header(
+                "anthropic-beta",
+                if is_1m_model(model_name) {
+                    "prompt-caching-2024-07-31,context-1m-2025-08-07"
+                } else {
+                    "prompt-caching-2024-07-31"
+                },
+            );
+        }
     }
 
     let response = req
         .json(&request)
         .send()
         .await
-        .context("Failed to send request to Anthropic API")?;
+        .with_context(|| {
+            format!(
+                "Failed to send request to Anthropic Messages API\n  endpoint: {}\n  model: {}\n  auth: {}\nHint: check network connectivity and that the base URL includes the API version (usually /v1).",
+                url,
+                model_name,
+                auth.label()
+            )
+        })?;
 
     let connect_ms = connect_start.elapsed().as_millis();
     crate::logging::info(&format!(
@@ -1437,7 +1522,14 @@ async fn stream_response(
     if !response.status().is_success() {
         let status = response.status();
         let error_text = crate::util::http_error_body(response, "HTTP error").await;
-        anyhow::bail!("Anthropic API error ({}): {}", status, error_text);
+        anyhow::bail!(
+            "Anthropic Messages API error\n  endpoint: {}\n  model: {}\n  auth: {}\n  status: {}\n  response: {}",
+            url,
+            model_name,
+            auth.label(),
+            status,
+            error_text
+        );
     }
 
     let _ = tx

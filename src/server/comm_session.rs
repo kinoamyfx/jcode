@@ -121,7 +121,14 @@ fn provider_key_for_spawn_model(
         .map(str::trim)
         .filter(|provider_key| !provider_key.is_empty())
     {
-        return Some(provider_key.to_string());
+        if provider_key_override_supports_spawn_model(provider_key, model) {
+            return Some(provider_key.to_string());
+        }
+        crate::logging::warn(&format!(
+            "Ignoring stale swarm provider key '{}' for model '{}'",
+            provider_key,
+            model.unwrap_or_default()
+        ));
     }
 
     let model = model?.trim();
@@ -140,7 +147,41 @@ fn provider_key_for_spawn_model(
         }
     }
 
+    let cfg = crate::config::config();
+    if let Some(default_provider) = cfg
+        .provider
+        .default_provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|provider| !provider.is_empty())
+        && provider_key_override_supports_spawn_model(default_provider, Some(model))
+    {
+        return Some(default_provider.to_string());
+    }
+
     crate::provider::provider_for_model(model).map(str::to_string)
+}
+
+fn provider_key_override_supports_spawn_model(provider_key: &str, model: Option<&str>) -> bool {
+    let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) else {
+        return true;
+    };
+    let cfg = crate::config::config();
+    let Some(profile) = cfg.providers.get(provider_key) else {
+        return true;
+    };
+
+    let default_matches = profile
+        .default_model
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|default| default == model);
+    let listed = profile
+        .models
+        .iter()
+        .any(|candidate| candidate.id.trim() == model);
+
+    default_matches || listed || (profile.default_model.is_none() && profile.models.is_empty())
 }
 
 fn persist_headed_startup_message(session_id: &str, message: &str) {
@@ -327,8 +368,8 @@ pub(super) async fn spawn_swarm_agent(
     let configured_swarm_model = agents_config.swarm_model.clone();
     let resolved_spawn_mode = spawn_mode.unwrap_or(agents_config.swarm_spawn_mode);
     let spawn_model = coordinator_model.or(configured_swarm_model);
-    let spawn_provider_key = coordinator_provider_key
-        .or_else(|| provider_key_for_spawn_model(spawn_model.as_deref(), None));
+    let spawn_provider_key =
+        provider_key_for_spawn_model(spawn_model.as_deref(), coordinator_provider_key.as_deref());
 
     let startup_message = initial_message
         .as_deref()

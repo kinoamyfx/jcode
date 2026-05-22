@@ -616,7 +616,7 @@ impl ModelPickerState {
         visible
             .get(self.selected)
             .and_then(|index| self.choices.get(*index))
-            .map(|choice| choice.model.clone())
+            .map(model_choice_switch_spec)
     }
 
     fn move_selection(&mut self, delta: i32) {
@@ -4806,6 +4806,54 @@ fn model_picker_current_label(provider_name: Option<&str>, current_model: Option
         (_, Some(model)) => model.to_string(),
         (Some(provider), None) if !provider.is_empty() => provider.to_string(),
         _ => "unknown".to_string(),
+    }
+}
+
+fn profile_id_from_model_choice(choice: &DesktopModelChoice) -> Option<&str> {
+    let api_method = choice.api_method.as_deref()?.trim();
+    for scheme in [
+        "openai-compatible",
+        "openai-responses-api",
+        "anthropic-messages-api",
+    ] {
+        if let Some(profile_id) = api_method
+            .strip_prefix(scheme)
+            .and_then(|rest| rest.strip_prefix(':'))
+            .map(str::trim)
+            .filter(|profile_id| !profile_id.is_empty())
+        {
+            return Some(profile_id);
+        }
+    }
+    None
+}
+
+fn model_choice_switch_spec(choice: &DesktopModelChoice) -> String {
+    let model = choice.model.trim();
+    if let Some(profile_id) = profile_id_from_model_choice(choice) {
+        return format!("{profile_id}:{model}");
+    }
+
+    match choice.api_method.as_deref() {
+        Some("copilot") => format!("copilot:{model}"),
+        Some("cursor") => format!("cursor:{model}"),
+        Some("bedrock") => format!("bedrock:{model}"),
+        Some("openrouter")
+            if choice
+                .provider
+                .as_deref()
+                .is_some_and(|provider| provider != "auto") =>
+        {
+            format!(
+                "{}@{}",
+                model,
+                choice.provider.as_deref().unwrap_or_default()
+            )
+        }
+        _ if choice.provider.as_deref() == Some("Antigravity") => {
+            format!("antigravity:{model}")
+        }
+        _ => model.to_string(),
     }
 }
 

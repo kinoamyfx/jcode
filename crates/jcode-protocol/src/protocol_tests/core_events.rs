@@ -33,6 +33,52 @@ fn test_compacted_history_request_roundtrip() -> Result<()> {
 }
 
 #[test]
+fn test_model_catalog_request_response_roundtrip() -> Result<()> {
+    let req = Request::GetModelCatalog { id: 42 };
+    let json = serde_json::to_string(&req)?;
+    assert!(json.contains("\"type\":\"get_model_catalog\""));
+    let decoded = parse_request_json(&json)?;
+    assert_eq!(decoded.id(), 42);
+
+    let event = ServerEvent::AvailableModelsUpdated {
+        id: 42,
+        provider_name: Some("ccsa".to_string()),
+        provider_model: Some("gemini-3.5-flash".to_string()),
+        available_models: vec!["gemini-3.5-flash".to_string()],
+        available_model_routes: Vec::new(),
+    };
+    let json = encode_event(&event);
+    assert!(json.contains("\"type\":\"available_models_updated\""));
+    assert!(json.contains("\"id\":42"));
+    let decoded = parse_event_json(&json)?;
+    let ServerEvent::AvailableModelsUpdated {
+        id,
+        provider_name,
+        provider_model,
+        ..
+    } = decoded
+    else {
+        return Err(anyhow!("expected AvailableModelsUpdated event"));
+    };
+    assert_eq!(id, 42);
+    assert_eq!(provider_name.as_deref(), Some("ccsa"));
+    assert_eq!(provider_model.as_deref(), Some("gemini-3.5-flash"));
+
+    let push_json = encode_event(&ServerEvent::AvailableModelsUpdated {
+        id: 0,
+        provider_name: None,
+        provider_model: None,
+        available_models: Vec::new(),
+        available_model_routes: Vec::new(),
+    });
+    assert!(
+        !push_json.contains("\"id\""),
+        "unsolicited model catalog push events should not serialize id: {push_json}"
+    );
+    Ok(())
+}
+
+#[test]
 fn test_notify_auth_changed_provider_hint_is_optional() -> Result<()> {
     let legacy = r#"{"type":"notify_auth_changed","id":9}"#;
     let decoded = parse_request_json(legacy)?;
@@ -179,6 +225,60 @@ fn test_event_roundtrip() -> Result<()> {
         return Err(anyhow!("wrong event type"));
     };
     assert_eq!(text, "hello");
+    Ok(())
+}
+
+#[test]
+fn test_kv_cache_request_event_roundtrip() -> Result<()> {
+    let event = ServerEvent::KvCacheRequest {
+        system_static_hash: 11,
+        tools_hash: 22,
+        messages_hash: 33,
+        message_hashes: vec![44, 55, 66],
+        message_count: 3,
+        tool_count: 2,
+        system_static_chars: 100,
+        tools_json_chars: 200,
+        messages_json_chars: 300,
+        ephemeral_hash: Some(77),
+        ephemeral_chars: 10,
+        ephemeral_message_count: 1,
+    };
+    let json = encode_event(&event);
+    assert!(json.starts_with("{\"type\":\"kv_cache_request\""));
+    assert!(json.ends_with('\n'));
+
+    let decoded = parse_event_json(json.trim())?;
+    let ServerEvent::KvCacheRequest {
+        system_static_hash,
+        tools_hash,
+        messages_hash,
+        message_hashes,
+        message_count,
+        tool_count,
+        system_static_chars,
+        tools_json_chars,
+        messages_json_chars,
+        ephemeral_hash,
+        ephemeral_chars,
+        ephemeral_message_count,
+    } = decoded
+    else {
+        return Err(anyhow!("wrong event type"));
+    };
+
+    assert_eq!(system_static_hash, 11);
+    assert_eq!(tools_hash, 22);
+    assert_eq!(messages_hash, 33);
+    assert_eq!(message_hashes, vec![44, 55, 66]);
+    assert_eq!(message_count, 3);
+    assert_eq!(tool_count, 2);
+    assert_eq!(system_static_chars, 100);
+    assert_eq!(tools_json_chars, 200);
+    assert_eq!(messages_json_chars, 300);
+    assert_eq!(ephemeral_hash, Some(77));
+    assert_eq!(ephemeral_chars, 10);
+    assert_eq!(ephemeral_message_count, 1);
     Ok(())
 }
 

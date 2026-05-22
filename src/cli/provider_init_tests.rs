@@ -716,6 +716,174 @@ id = "llama3.1:8b"
 #[tokio::test]
 #[expect(
     clippy::await_holding_lock,
+    reason = "test env locks intentionally stay held across provider init to isolate process-global runtime env"
+)]
+async fn auto_provider_uses_config_default_custom_protocol_profiles() {
+    let _guard = lock_env();
+    let _env_guard = crate::storage::lock_test_env();
+    let dir = TempDir::new().expect("temp dir");
+    let saved: Vec<(String, Option<String>)> = [
+        "JCODE_HOME",
+        "JCODE_NON_INTERACTIVE",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "OPENROUTER_API_KEY",
+        "GITHUB_TOKEN",
+        "GEMINI_API_KEY",
+        "CURSOR_API_KEY",
+        "JCODE_OPENROUTER_API_BASE",
+        "JCODE_OPENROUTER_API_KEY_NAME",
+        "JCODE_OPENROUTER_ALLOW_NO_AUTH",
+        "JCODE_OPENROUTER_ENV_FILE",
+        "JCODE_OPENROUTER_DEFAULT_MODEL",
+        "JCODE_OPENROUTER_CACHE_NAMESPACE",
+        "JCODE_PROVIDER_PROFILE_ACTIVE",
+        "JCODE_PROVIDER_PROFILE_NAME",
+        "JCODE_NAMED_PROVIDER_PROFILE",
+        "JCODE_RUNTIME_PROVIDER",
+        "JCODE_ACTIVE_PROVIDER",
+        "JCODE_FORCE_PROVIDER",
+    ]
+    .iter()
+    .map(|key| (key.to_string(), std::env::var(key).ok()))
+    .collect();
+
+    crate::env::set_var("JCODE_HOME", dir.path());
+    crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
+    for key in [
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "OPENROUTER_API_KEY",
+        "GITHUB_TOKEN",
+        "GEMINI_API_KEY",
+        "CURSOR_API_KEY",
+        "JCODE_OPENROUTER_API_BASE",
+        "JCODE_OPENROUTER_API_KEY_NAME",
+        "JCODE_OPENROUTER_ALLOW_NO_AUTH",
+        "JCODE_OPENROUTER_ENV_FILE",
+        "JCODE_OPENROUTER_DEFAULT_MODEL",
+        "JCODE_OPENROUTER_CACHE_NAMESPACE",
+        "JCODE_PROVIDER_PROFILE_ACTIVE",
+        "JCODE_PROVIDER_PROFILE_NAME",
+        "JCODE_NAMED_PROVIDER_PROFILE",
+        "JCODE_RUNTIME_PROVIDER",
+        "JCODE_ACTIVE_PROVIDER",
+        "JCODE_FORCE_PROVIDER",
+    ] {
+        crate::env::remove_var(key);
+    }
+
+    std::fs::write(
+        dir.path().join("config.toml"),
+        r#"
+[provider]
+default_provider = "ccs"
+default_model = "gpt-5.5"
+
+[providers.ccs]
+type = "openai-responses-api"
+base_url = "http://localhost:5000/v1"
+auth = "none"
+default_model = "gpt-5.5"
+requires_api_key = false
+
+[[providers.ccs.models]]
+id = "gpt-5.5"
+
+[providers.claude-gateway]
+type = "anthropic-messages-api"
+base_url = "http://localhost:5001/v1"
+auth = "none"
+default_model = "claude-sonnet-4-6"
+requires_api_key = false
+
+[[providers.claude-gateway.models]]
+id = "claude-sonnet-4-6"
+"#,
+    )
+    .expect("write config");
+    crate::config::invalidate_config_cache();
+
+    let provider = init_provider_for_validation(&ProviderChoice::Auto, None)
+        .await
+        .expect("auto provider should honor custom OpenAI Responses default profile");
+    assert_eq!(provider.name(), "ccs");
+    assert_eq!(provider.model(), "gpt-5.5");
+    assert!(provider.available_efforts().contains(&"xhigh"));
+    assert_eq!(
+        std::env::var("JCODE_ACTIVE_PROVIDER").ok().as_deref(),
+        Some("ccs")
+    );
+
+    std::fs::write(
+        dir.path().join("config.toml"),
+        r#"
+[provider]
+default_provider = "claude-gateway"
+default_model = "claude-sonnet-4-6"
+
+[providers.ccs]
+type = "openai-responses-api"
+base_url = "http://localhost:5000/v1"
+auth = "none"
+default_model = "gpt-5.5"
+requires_api_key = false
+
+[[providers.ccs.models]]
+id = "gpt-5.5"
+
+[providers.claude-gateway]
+type = "anthropic-messages-api"
+base_url = "http://localhost:5001/v1"
+auth = "none"
+default_model = "claude-sonnet-4-6"
+requires_api_key = false
+
+[[providers.claude-gateway.models]]
+id = "claude-sonnet-4-6"
+"#,
+    )
+    .expect("write config");
+    crate::config::invalidate_config_cache();
+    for key in [
+        "JCODE_PROVIDER_PROFILE_ACTIVE",
+        "JCODE_PROVIDER_PROFILE_NAME",
+        "JCODE_NAMED_PROVIDER_PROFILE",
+        "JCODE_RUNTIME_PROVIDER",
+        "JCODE_ACTIVE_PROVIDER",
+        "JCODE_FORCE_PROVIDER",
+    ] {
+        crate::env::remove_var(key);
+    }
+
+    let provider = init_provider_for_validation(&ProviderChoice::Auto, None)
+        .await
+        .expect("auto provider should honor custom Anthropic Messages default profile");
+    assert_eq!(provider.name(), "claude-gateway");
+    assert_eq!(provider.model(), "claude-sonnet-4-6");
+    assert!(provider.model_routes().iter().any(|route| {
+        route.provider == "claude-gateway"
+            && route.api_method == "anthropic-messages-api:claude-gateway"
+            && route.available
+    }));
+    assert_eq!(
+        std::env::var("JCODE_ACTIVE_PROVIDER").ok().as_deref(),
+        Some("claude-gateway")
+    );
+
+    for (key, value) in saved {
+        if let Some(value) = value {
+            crate::env::set_var(&key, value);
+        } else {
+            crate::env::remove_var(&key);
+        }
+    }
+    crate::config::invalidate_config_cache();
+}
+
+#[tokio::test]
+#[expect(
+    clippy::await_holding_lock,
     reason = "test env locks intentionally stay held across provider init to isolate process-global auth env"
 )]
 async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_blocking() {

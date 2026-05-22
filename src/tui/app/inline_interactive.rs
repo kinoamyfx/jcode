@@ -44,8 +44,7 @@ impl App {
         ModelPickerCacheSignature {
             is_remote: self.is_remote,
             provider_name: if self.is_remote {
-                self.remote_provider_name
-                    .clone()
+                self.remote_provider_hint_for_model(Some(current_model))
                     .unwrap_or_else(|| "remote".to_string())
             } else {
                 self.provider.name().to_string()
@@ -125,7 +124,7 @@ impl App {
         model_count > 1 && route_count > 1
     }
 
-    fn simplified_model_routes_for_picker(
+    pub(in crate::tui::app) fn simplified_model_routes_for_picker(
         &self,
         current_model: &str,
     ) -> Vec<crate::provider::ModelRoute> {
@@ -134,6 +133,17 @@ impl App {
 
         for (name, profile) in &crate::config::config().providers {
             routes.extend(crate::provider::named_provider_static_routes(name, profile));
+        }
+
+        let provider_routes = self.provider.model_routes();
+        let openrouter_available = auth.openrouter != crate::auth::AuthState::NotConfigured
+            && provider_routes.iter().any(|route| {
+                route.api_method == "openrouter" || route.api_method.starts_with("openrouter:")
+            });
+        if !openrouter_available {
+            routes.extend(provider_routes.iter().cloned().filter(|route| {
+                route.api_method != "openrouter" && !route.api_method.starts_with("openrouter:")
+            }));
         }
 
         for model in self.provider.available_models_display() {
@@ -185,10 +195,13 @@ impl App {
                         },
                     )
                 } else if model.contains('/') {
+                    if !openrouter_available {
+                        continue;
+                    }
                     (
                         "auto".to_string(),
                         "openrouter".to_string(),
-                        auth.openrouter != crate::auth::AuthState::NotConfigured,
+                        true,
                         "simplified catalog".to_string(),
                     )
                 } else {
@@ -215,7 +228,7 @@ impl App {
                         Some("openrouter") => (
                             "auto".to_string(),
                             "openrouter".to_string(),
-                            auth.openrouter != crate::auth::AuthState::NotConfigured,
+                            openrouter_available,
                             "simplified catalog".to_string(),
                         ),
                         Some(other) => (other.to_string(), other.to_string(), true, String::new()),
@@ -241,7 +254,12 @@ impl App {
         if routes.is_empty() && !current_model.is_empty() && current_model != "unknown" {
             routes.push(crate::provider::ModelRoute {
                 model: current_model.to_string(),
-                provider: self.provider.name().to_string(),
+                provider: if self.is_remote {
+                    self.remote_provider_hint_for_model(Some(current_model))
+                        .unwrap_or_else(|| self.provider.name().to_string())
+                } else {
+                    self.provider.name().to_string()
+                },
                 api_method: "current".to_string(),
                 available: true,
                 detail: "simplified catalog".to_string(),
@@ -319,11 +337,7 @@ impl App {
 
         let routes_started = std::time::Instant::now();
         let routes: Vec<crate::provider::ModelRoute> = if self.is_remote {
-            if !self.remote_model_options.is_empty() {
-                self.remote_model_options.clone()
-            } else {
-                self.build_remote_model_routes_fallback()
-            }
+            self.remote_model_routes_for_picker()
         } else {
             self.simplified_model_routes_for_picker(&current_model)
         };
@@ -352,7 +366,12 @@ impl App {
             entries: vec![PickerEntry {
                 name: model_label,
                 options: vec![PickerOption {
-                    provider: self.provider.name().to_string(),
+                    provider: if self.is_remote {
+                        self.remote_provider_hint_for_model(Some(current_model))
+                            .unwrap_or_else(|| self.provider.name().to_string())
+                    } else {
+                        self.provider.name().to_string()
+                    },
                     api_method: "current".to_string(),
                     available: true,
                     detail: "updating model list…".to_string(),
@@ -571,6 +590,7 @@ impl App {
             let avail = if r.available { 0 } else { 1 };
             let method = match r.api_method.as_str() {
                 method if method.starts_with("openai-responses-api") => 0,
+                method if method.starts_with("anthropic-messages-api") => 0,
                 method if method.starts_with("openai-compatible") => 0,
                 "claude-oauth" | "openai-oauth" | "openai-api-key" => 0,
                 "api-key" => 1,
@@ -947,11 +967,7 @@ impl App {
 
         let routes_started = std::time::Instant::now();
         let routes: Vec<crate::provider::ModelRoute> = if self.is_remote {
-            if !self.remote_model_options.is_empty() {
-                self.remote_model_options.clone()
-            } else {
-                self.build_remote_model_routes_fallback()
-            }
+            self.remote_model_routes_for_picker()
         } else if crate::perf::tui_policy().simplified_model_picker {
             self.simplified_model_routes_for_picker(&current_model)
         } else {
@@ -1043,8 +1059,32 @@ impl App {
     pub(super) fn build_remote_model_routes_fallback(&self) -> Vec<crate::provider::ModelRoute> {
         let auth = crate::auth::AuthStatus::check_fast();
         let mut routes = Vec::new();
+        let cfg = crate::config::config();
+        let effective_model = self.effective_remote_provider_model();
+        let active_custom_profile = self
+            .remote_provider_hint_for_model(effective_model.as_deref())
+            .and_then(|name| cfg.providers.get(name.as_str()))
+            .is_some_and(|profile| {
+                matches!(
+                    profile.provider_type,
+                    crate::config::NamedProviderType::OpenAiResponsesApi
+                        | crate::config::NamedProviderType::AnthropicMessagesApi
+                )
+            });
+        for (name, profile) in &cfg.providers {
+            routes.extend(crate::provider::named_provider_static_routes(name, profile));
+        }
         for model in &self.remote_available_entries {
             if !crate::provider::is_listable_model_name(model) {
+                continue;
+            }
+
+            if let Some(route) = self.remote_current_named_provider_route_for_model(model) {
+                routes.push(route);
+                continue;
+            }
+
+            if active_custom_profile {
                 continue;
             }
 
@@ -1146,7 +1186,7 @@ impl App {
                 added_any = true;
             }
 
-            if auth.openrouter != crate::auth::AuthState::NotConfigured {
+            if !active_custom_profile && auth.openrouter != crate::auth::AuthState::NotConfigured {
                 match (
                     crate::provider::provider_for_model(model),
                     openrouter_cached.as_ref(),
@@ -1179,7 +1219,9 @@ impl App {
                 }
             }
 
-            if let Some(route) = Self::remote_openai_compatible_route_for_model(model) {
+            if !active_custom_profile
+                && let Some(route) = Self::remote_openai_compatible_route_for_model(model)
+            {
                 routes.push(route);
                 added_any = true;
             }
@@ -1228,6 +1270,227 @@ impl App {
             }
         }
         routes
+    }
+
+    pub(super) fn remote_model_routes_for_picker(&self) -> Vec<crate::provider::ModelRoute> {
+        let routes = if !self.remote_model_options.is_empty() {
+            self.remote_model_options.clone()
+        } else {
+            self.build_remote_model_routes_fallback()
+        };
+
+        self.filter_remote_model_routes_for_active_named_custom_profile(routes)
+    }
+
+    pub(super) fn refresh_open_remote_model_picker_from_catalog(&mut self) {
+        if !self.is_remote
+            || !matches!(
+                self.inline_interactive_state
+                    .as_ref()
+                    .map(|picker| picker.kind),
+                Some(PickerKind::Model)
+            )
+        {
+            return;
+        }
+
+        let current_model = self
+            .remote_provider_model
+            .clone()
+            .unwrap_or_else(|| "unknown".to_string());
+        let config_default_model = crate::config::config().provider.default_model.clone();
+        let current_effort = self.remote_reasoning_effort.clone();
+        let available_efforts: Vec<&str> = Vec::new();
+        let signature = self.model_picker_cache_signature(
+            &current_model,
+            config_default_model,
+            current_effort,
+            &available_efforts,
+        );
+        let routes_started = std::time::Instant::now();
+        let routes = self.remote_model_routes_for_picker();
+        let routes_ms = routes_started.elapsed().as_millis();
+        self.open_model_picker_with_routes(
+            signature,
+            std::time::Instant::now(),
+            routes,
+            routes_ms,
+            true,
+            true,
+        );
+    }
+
+    fn filter_remote_model_routes_for_active_named_custom_profile(
+        &self,
+        routes: Vec<crate::provider::ModelRoute>,
+    ) -> Vec<crate::provider::ModelRoute> {
+        let effective_model = self.effective_remote_provider_model();
+        let Some(profile_name) = self.remote_provider_hint_for_model(effective_model.as_deref())
+        else {
+            return routes;
+        };
+        let profile_name = profile_name.trim().to_string();
+
+        let cfg = crate::config::config();
+        let Some(profile) = cfg.providers.get(profile_name.as_str()) else {
+            return routes;
+        };
+        if !matches!(
+            profile.provider_type,
+            crate::config::NamedProviderType::OpenAiResponsesApi
+                | crate::config::NamedProviderType::AnthropicMessagesApi
+        ) {
+            return routes;
+        }
+
+        let mut profile_models = std::collections::HashSet::new();
+        if let Some(model) = effective_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
+            profile_models.insert(model.to_ascii_lowercase());
+        }
+        if let Some(default_model) = profile
+            .default_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
+            profile_models.insert(default_model.to_ascii_lowercase());
+        }
+        for model in &profile.models {
+            let model = model.id.trim();
+            if !model.is_empty() {
+                profile_models.insert(model.to_ascii_lowercase());
+            }
+        }
+        let active_api_method = match profile.provider_type {
+            crate::config::NamedProviderType::OpenAiResponsesApi => {
+                format!("openai-responses-api:{}", profile_name)
+            }
+            crate::config::NamedProviderType::AnthropicMessagesApi => {
+                format!("anthropic-messages-api:{}", profile_name)
+            }
+            _ => return routes,
+        };
+
+        let mut filtered: Vec<_> = routes
+            .into_iter()
+            .filter(|route| {
+                let model_matches = profile_models.is_empty()
+                    || profile_models.contains(&route.model.to_ascii_lowercase());
+                if route.provider.eq_ignore_ascii_case(&profile_name)
+                    && route.api_method.eq_ignore_ascii_case(&active_api_method)
+                {
+                    return true;
+                }
+                !model_matches && !Self::is_builtin_or_generic_remote_route(route)
+            })
+            .collect();
+
+        for route in crate::provider::named_provider_static_routes(&profile_name, profile) {
+            if profile_models.is_empty()
+                || profile_models.contains(&route.model.to_ascii_lowercase())
+            {
+                filtered.insert(0, route);
+            }
+        }
+
+        crate::provider::dedupe_model_routes(filtered)
+    }
+
+    fn is_builtin_or_generic_remote_route(route: &crate::provider::ModelRoute) -> bool {
+        route.api_method == "openai-compatible"
+            || route.api_method.starts_with("openrouter")
+            || matches!(
+                route.api_method.as_str(),
+                "claude-oauth"
+                    | "api-key"
+                    | "openai-oauth"
+                    | "openai-api-key"
+                    | "code-assist-oauth"
+                    | "copilot"
+                    | "cursor"
+                    | "bedrock"
+                    | "cli"
+                    | "current"
+            )
+            || route.provider.eq_ignore_ascii_case("openrouter")
+            || route.provider.eq_ignore_ascii_case("openai-compatible")
+            || route.provider.eq_ignore_ascii_case("gemini")
+            || route.provider.eq_ignore_ascii_case("anthropic")
+            || route.provider.eq_ignore_ascii_case("openai")
+    }
+
+    fn remote_current_named_provider_route_for_model(
+        &self,
+        model: &str,
+    ) -> Option<crate::provider::ModelRoute> {
+        if model.trim().is_empty() || model.contains('/') {
+            return None;
+        }
+
+        let provider_name = self.remote_provider_hint_for_model(Some(model))?;
+        let provider_name = provider_name.trim();
+        if provider_name.is_empty() {
+            return None;
+        }
+
+        let cfg = crate::config::config();
+        let profile = cfg.providers.get(provider_name)?;
+        if !matches!(
+            profile.provider_type,
+            crate::config::NamedProviderType::OpenAiCompatible
+                | crate::config::NamedProviderType::OpenAiResponsesApi
+                | crate::config::NamedProviderType::AnthropicMessagesApi
+        ) {
+            return None;
+        }
+
+        let model_matches = profile
+            .default_model
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|default_model| default_model.eq_ignore_ascii_case(model))
+            || profile
+                .models
+                .iter()
+                .any(|candidate| candidate.id.trim().eq_ignore_ascii_case(model));
+        if !model_matches {
+            return None;
+        }
+
+        let api_method = match profile.provider_type {
+            crate::config::NamedProviderType::OpenAiCompatible => {
+                format!("openai-compatible:{}", provider_name)
+            }
+            crate::config::NamedProviderType::OpenAiResponsesApi => {
+                format!("openai-responses-api:{}", provider_name)
+            }
+            crate::config::NamedProviderType::AnthropicMessagesApi => {
+                format!("anthropic-messages-api:{}", provider_name)
+            }
+            crate::config::NamedProviderType::OpenRouter => return None,
+        };
+        let detail = match profile.provider_type {
+            crate::config::NamedProviderType::OpenAiResponsesApi => {
+                format!("{} · responses", profile.base_url)
+            }
+            crate::config::NamedProviderType::AnthropicMessagesApi => {
+                format!("{} · messages", profile.base_url)
+            }
+            _ => profile.base_url.clone(),
+        };
+
+        Some(crate::provider::ModelRoute {
+            model: model.to_string(),
+            provider: provider_name.to_string(),
+            api_method,
+            available: true,
+            detail,
+            cheapness: None,
+        })
     }
 
     fn remote_current_openai_compatible_route_for_model(

@@ -1071,6 +1071,9 @@ pub fn context_limit_for_model_with_provider(
     model: &str,
     provider_hint: Option<&str>,
 ) -> Option<usize> {
+    if let Some(limit) = configured_named_provider_context_limit(model, provider_hint) {
+        return Some(limit);
+    }
     context_limit_for_model_with_provider_and_cache(model, provider_hint, get_cached_context_limit)
 }
 
@@ -1081,6 +1084,44 @@ pub fn resolve_model_capabilities(model: &str, provider_hint: Option<&str>) -> M
         provider,
         context_window,
     }
+}
+
+fn configured_named_provider_context_limit(
+    model: &str,
+    provider_hint: Option<&str>,
+) -> Option<usize> {
+    let hint = provider_hint?.trim();
+    if hint.is_empty() {
+        return None;
+    }
+
+    let profile_name = hint
+        .split_once(':')
+        .and_then(|(scheme, profile)| {
+            matches!(
+                scheme,
+                "openai-compatible" | "openai-responses-api" | "anthropic-messages-api"
+            )
+            .then_some(profile.trim())
+        })
+        .unwrap_or(hint);
+    if profile_name.is_empty() {
+        return None;
+    }
+
+    let cfg = crate::config::config();
+    let profile = cfg.providers.get(profile_name).or_else(|| {
+        cfg.providers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(profile_name))
+            .map(|(_, profile)| profile)
+    })?;
+    let model = model.trim();
+    profile
+        .models
+        .iter()
+        .find(|candidate| candidate.id.trim().eq_ignore_ascii_case(model))
+        .and_then(|candidate| candidate.context_window)
 }
 
 /// Detect which provider a model belongs to

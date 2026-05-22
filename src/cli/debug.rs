@@ -261,22 +261,30 @@ async fn debug_start_server(arg: &str, socket_path: Option<String>) -> Result<()
     }
 
     cmd.stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()?;
+        .stderr(std::process::Stdio::piped());
 
-    let start = std::time::Instant::now();
-    loop {
-        if start.elapsed() > std::time::Duration::from_secs(10) {
-            anyhow::bail!("Server failed to start within 10 seconds");
+    #[cfg(unix)]
+    {
+        let _child = server::spawn_server_notify(&mut cmd).await?;
+    }
+
+    #[cfg(not(unix))]
+    {
+        cmd.stderr(std::process::Stdio::null()).spawn()?;
+        let start = std::time::Instant::now();
+        loop {
+            if start.elapsed() > std::time::Duration::from_secs(10) {
+                anyhow::bail!("Server failed to start within 10 seconds");
+            }
+            if crate::transport::is_socket_path(&socket_pathbuf)
+                && crate::transport::Stream::connect(&socket_pathbuf)
+                    .await
+                    .is_ok()
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
-        if crate::transport::is_socket_path(&socket_pathbuf)
-            && crate::transport::Stream::connect(&socket_pathbuf)
-                .await
-                .is_ok()
-        {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 
     eprintln!("✓ Server started at {}", socket);

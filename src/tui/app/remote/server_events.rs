@@ -975,12 +975,13 @@ pub(in crate::tui::app) fn handle_server_event(
                 ));
                 app.set_status_notice("Model switch failed");
             } else {
-                app.update_context_limit_for_model(&model);
-                app.remote_provider_model = Some(model.clone());
-                app.clear_remote_startup_phase();
                 if let Some(ref pname) = provider_name {
                     app.remote_provider_name = Some(pname.clone());
                 }
+                app.remote_provider_model = Some(model.clone());
+                app.update_context_limit_for_model(&model);
+                app.clear_remote_startup_phase();
+                app.remote_model_options.clear();
                 app.invalidate_model_picker_cache();
                 app.push_display_message(DisplayMessage::system(format!(
                     "✓ Switched to model: {}",
@@ -991,6 +992,7 @@ pub(in crate::tui::app) fn handle_server_event(
             false
         }
         ServerEvent::AvailableModelsUpdated {
+            id: _,
             provider_name,
             provider_model,
             available_models,
@@ -1023,13 +1025,16 @@ pub(in crate::tui::app) fn handle_server_event(
             if let Some(model) = provider_model
                 && app.remote_provider_model.as_deref() != Some(model.as_str())
             {
-                app.update_context_limit_for_model(&model);
                 app.remote_provider_model = Some(model);
                 provider_meta_changed = true;
+            }
+            if let Some(model) = app.remote_provider_model.clone() {
+                app.update_context_limit_for_model(&model);
             }
             app.remote_available_entries = available_models;
             app.remote_model_options = available_model_routes;
             app.invalidate_model_picker_cache();
+            app.refresh_open_remote_model_picker_from_catalog();
             if provider_meta_changed {
                 app.update_terminal_title();
             }

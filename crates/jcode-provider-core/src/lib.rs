@@ -74,6 +74,29 @@ pub trait Provider: Send + Sync {
     /// Get the provider name.
     fn name(&self) -> &str;
 
+    /// Stable provider key to persist in sessions.
+    ///
+    /// This may differ from the execution slot or display name for named
+    /// provider profiles that share a transport implementation.
+    fn session_provider_key(&self) -> Option<String> {
+        let normalized_name = self.name().trim().to_ascii_lowercase();
+        let fallback = match normalized_name.as_str() {
+            "jcode" | "jcode subscription" => "jcode",
+            "anthropic" | "claude" | "claude cli" => "claude",
+            "openai" => "openai",
+            "github copilot" | "copilot" => "copilot",
+            "openrouter" => "openrouter",
+            "cursor" => "cursor",
+            "gemini" => "gemini",
+            "antigravity" => "antigravity",
+            "bedrock" | "aws bedrock" | "aws-bedrock" | "aws_bedrock" => "bedrock",
+            "" => return None,
+            other => other,
+        };
+
+        Some(fallback.to_string())
+    }
+
     /// Get the model identifier being used.
     fn model(&self) -> String {
         "unknown".to_string()

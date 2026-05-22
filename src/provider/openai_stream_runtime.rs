@@ -1349,11 +1349,12 @@ pub(super) fn extract_error_with_retry(
         }
     };
 
-    let message = error
+    let raw_message = error
         .get("message")
         .and_then(|v| v.as_str())
         .unwrap_or("OpenAI response stream error (unknown)")
         .to_string();
+    let message = crate::util::summarize_provider_error_message(&raw_message);
     let error_type = error.get("type").and_then(|v| v.as_str());
     let code = error.get("code").and_then(|v| v.as_str());
 

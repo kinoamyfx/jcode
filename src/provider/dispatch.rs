@@ -75,7 +75,7 @@ impl MultiProvider {
                         .await
                 } else {
                     Err(anyhow::anyhow!(
-                        "Claude credentials not available. Run `claude` to log in."
+                        "Claude credentials or Anthropic Messages provider profile not available. Run `jcode login --provider claude` or configure an Anthropic Messages provider profile."
                     ))
                 }
             }
@@ -174,6 +174,28 @@ impl MultiProvider {
                 } else {
                     Err(anyhow::anyhow!(
                         "OpenRouter credentials not available. Set OPENROUTER_API_KEY environment variable."
+                    ))
+                }
+            }
+            ActiveProvider::CustomOpenAiResponses => {
+                if let Some(provider) = self.custom_openai_responses_provider() {
+                    provider
+                        .complete(messages, tools, system, resume_session_id)
+                        .await
+                } else {
+                    Err(anyhow::anyhow!(
+                        "Custom OpenAI Responses provider profile not available. Configure an openai-responses-api provider profile."
+                    ))
+                }
+            }
+            ActiveProvider::CustomAnthropicMessages => {
+                if let Some(provider) = self.custom_anthropic_messages_provider() {
+                    provider
+                        .complete(messages, tools, system, resume_session_id)
+                        .await
+                } else {
+                    Err(anyhow::anyhow!(
+                        "Custom Anthropic Messages provider profile not available. Configure an anthropic-messages-api provider profile."
                     ))
                 }
             }
@@ -214,7 +236,7 @@ impl MultiProvider {
                         .await
                 } else {
                     Err(anyhow::anyhow!(
-                        "Claude credentials not available. Run `claude` to log in."
+                        "Claude credentials or Anthropic Messages provider profile not available. Run `jcode login --provider claude` or configure an Anthropic Messages provider profile."
                     ))
                 }
             }
@@ -355,6 +377,40 @@ impl MultiProvider {
                 } else {
                     Err(anyhow::anyhow!(
                         "OpenRouter credentials not available. Set OPENROUTER_API_KEY environment variable."
+                    ))
+                }
+            }
+            ActiveProvider::CustomOpenAiResponses => {
+                if let Some(provider) = self.custom_openai_responses_provider() {
+                    provider
+                        .complete_split(
+                            messages,
+                            tools,
+                            system_static,
+                            system_dynamic,
+                            resume_session_id,
+                        )
+                        .await
+                } else {
+                    Err(anyhow::anyhow!(
+                        "Custom OpenAI Responses provider profile not available. Configure an openai-responses-api provider profile."
+                    ))
+                }
+            }
+            ActiveProvider::CustomAnthropicMessages => {
+                if let Some(provider) = self.custom_anthropic_messages_provider() {
+                    provider
+                        .complete_split(
+                            messages,
+                            tools,
+                            system_static,
+                            system_dynamic,
+                            resume_session_id,
+                        )
+                        .await
+                } else {
+                    Err(anyhow::anyhow!(
+                        "Custom Anthropic Messages provider profile not available. Configure an anthropic-messages-api provider profile."
                     ))
                 }
             }

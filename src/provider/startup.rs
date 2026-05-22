@@ -69,14 +69,15 @@ impl MultiProvider {
         let cfg = crate::config::config();
         let provider_state = ProviderState::from_parts(cfg, &auth_status);
         let mut default_named_provider_profile: Option<String> = None;
-        if std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
-            && std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
-            && let Some(pref) = provider_state.default_provider_key()
-        {
+        if let Some(pref) = provider_state.default_provider_key() {
             if let Some(profile) =
                 crate::provider_catalog::resolve_openai_compatible_profile_selection(pref)
             {
-                crate::provider_catalog::apply_openai_compatible_profile_env(Some(profile));
+                if std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
+                    && std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
+                {
+                    crate::provider_catalog::apply_openai_compatible_profile_env(Some(profile));
+                }
             } else if cfg.providers.contains_key(pref) {
                 match crate::provider_catalog::apply_named_provider_profile_env_from_config(
                     pref, cfg,
@@ -94,6 +95,28 @@ impl MultiProvider {
             }
         }
 
+        let named_profile_for_startup = std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+            .ok()
+            .or_else(|| default_named_provider_profile.clone());
+        let named_anthropic_profile = named_profile_for_startup
+            .as_deref()
+            .and_then(|profile_name| cfg.providers.get(profile_name))
+            .is_some_and(|profile| {
+                matches!(
+                    profile.provider_type,
+                    crate::config::NamedProviderType::AnthropicMessagesApi
+                )
+            });
+        let named_openai_responses_profile = named_profile_for_startup
+            .as_deref()
+            .and_then(|profile_name| cfg.providers.get(profile_name))
+            .is_some_and(|profile| {
+                matches!(
+                    profile.provider_type,
+                    crate::config::NamedProviderType::OpenAiResponsesApi
+                )
+            });
+
         let has_claude_creds = auth::claude::load_credentials().is_ok();
         let has_openai_creds = auth::codex::load_credentials().is_ok();
         let has_copilot_api = provider_state.auth_status().copilot_has_api_token;
@@ -104,7 +127,9 @@ impl MultiProvider {
             .assessment_for_provider(crate::provider_catalog::CURSOR_LOGIN_PROVIDER)
             .is_available();
         let has_bedrock_creds = bedrock::BedrockProvider::has_credentials();
-        let has_openrouter_creds = openrouter::OpenRouterProvider::has_credentials();
+        let has_openrouter_creds = openrouter::OpenRouterProvider::has_credentials()
+            && !named_openai_responses_profile
+            && !named_anthropic_profile;
 
         let use_claude_cli = std::env::var("JCODE_USE_CLAUDE_CLI")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -126,6 +151,56 @@ impl MultiProvider {
 
         let anthropic = if has_claude_creds && !use_claude_cli {
             Some(Arc::new(anthropic::AnthropicProvider::new()))
+        } else {
+            None
+        };
+
+        let custom_anthropic_messages = if named_anthropic_profile {
+            let profile_name = named_profile_for_startup
+                .as_deref()
+                .expect("named anthropic profile already checked");
+            let profile = cfg
+                .providers
+                .get(profile_name)
+                .expect("named anthropic profile already checked");
+            match custom_anthropic_messages::CustomAnthropicMessagesProvider::new_named(
+                profile_name,
+                profile,
+            ) {
+                Ok(provider) => Some(Arc::new(provider)),
+                Err(e) => {
+                    crate::logging::info(&format!(
+                        "Failed to initialize custom Anthropic Messages profile '{}': {}",
+                        profile_name, e
+                    ));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        let custom_openai_responses = if named_openai_responses_profile {
+            let profile_name = named_profile_for_startup
+                .as_deref()
+                .expect("named OpenAI Responses profile already checked");
+            let profile = cfg
+                .providers
+                .get(profile_name)
+                .expect("named OpenAI Responses profile already checked");
+            match custom_openai_responses::CustomOpenAiResponsesApiProvider::new_named(
+                profile_name,
+                profile,
+            ) {
+                Ok(provider) => Some(Arc::new(provider)),
+                Err(e) => {
+                    crate::logging::info(&format!(
+                        "Failed to initialize custom OpenAI Responses profile '{}': {}",
+                        profile_name, e
+                    ));
+                    None
+                }
+            }
         } else {
             None
         };
@@ -195,15 +270,20 @@ impl MultiProvider {
         };
 
         let openrouter = if has_openrouter_creds {
-            let named_profile = std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
-                .ok()
-                .or_else(|| default_named_provider_profile.clone());
-            let provider_result = if let Some(profile_name) = named_profile.as_deref() {
+            let provider_result = if let Some(profile_name) = named_profile_for_startup.as_deref() {
                 if let Some(profile) = cfg.providers.get(profile_name) {
-                    openrouter::OpenRouterProvider::new_named_openai_compatible(
-                        profile_name,
-                        profile,
-                    )
+                    if matches!(
+                        profile.provider_type,
+                        crate::config::NamedProviderType::AnthropicMessagesApi
+                            | crate::config::NamedProviderType::OpenAiResponsesApi
+                    ) {
+                        openrouter::OpenRouterProvider::new()
+                    } else {
+                        openrouter::OpenRouterProvider::new_named_openai_compatible(
+                            profile_name,
+                            profile,
+                        )
+                    }
                 } else {
                     openrouter::OpenRouterProvider::new()
                 }
@@ -234,6 +314,8 @@ impl MultiProvider {
             cursor: cursor_provider.is_some(),
             bedrock: bedrock_provider.is_some(),
             openrouter: openrouter.is_some(),
+            custom_openai_responses: custom_openai_responses.is_some(),
+            custom_anthropic_messages: custom_anthropic_messages.is_some(),
             copilot_premium_zero,
         };
         let mut active = Self::auto_default_provider(availability);
@@ -304,6 +386,8 @@ impl MultiProvider {
             cursor: RwLock::new(cursor_provider),
             bedrock: RwLock::new(bedrock_provider),
             openrouter: RwLock::new(openrouter),
+            custom_openai_responses: RwLock::new(custom_openai_responses),
+            custom_anthropic_messages: RwLock::new(custom_anthropic_messages),
             active: RwLock::new(active),
             use_claude_cli,
             startup_notices: RwLock::new(Vec::new()),
@@ -327,7 +411,7 @@ impl MultiProvider {
         result.spawn_openai_catalog_refresh_if_needed();
         result.auto_select_active_multi_account();
         crate::logging::info(&format!(
-            "[TIMING] provider_init: claude={}, anthropic={}, openai={}, copilot={}, antigravity={}, gemini={}, cursor={}, bedrock={}, openrouter={}, total={}ms",
+            "[TIMING] provider_init: claude={}, anthropic={}, openai={}, copilot={}, antigravity={}, gemini={}, cursor={}, bedrock={}, openrouter={}, custom_openai_responses={}, custom_anthropic_messages={}, total={}ms",
             result
                 .claude
                 .read()
@@ -370,6 +454,16 @@ impl MultiProvider {
                 .is_some(),
             result
                 .openrouter
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_some(),
+            result
+                .custom_openai_responses
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_some(),
+            result
+                .custom_anthropic_messages
                 .read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .is_some(),

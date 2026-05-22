@@ -636,6 +636,197 @@ fn test_info_widget_remote_model_falls_back_to_model_provider_detection() {
 }
 
 #[test]
+fn test_remote_named_anthropic_profile_keeps_provider_and_context_metadata() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("create temp dir");
+    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_provider = std::env::var_os("JCODE_PROVIDER");
+    let prev_model = std::env::var_os("JCODE_MODEL");
+    crate::env::set_var("JCODE_HOME", temp.path());
+    crate::env::set_var("JCODE_PROVIDER", "ccsa");
+    crate::env::set_var("JCODE_MODEL", "gemini-3.5-flash");
+    let config_path = crate::config::Config::path().expect("config path");
+    std::fs::create_dir_all(config_path.parent().expect("config parent"))
+        .expect("create config parent");
+    std::fs::write(
+        &config_path,
+        r#"
+        [provider]
+        default_provider = "ccsa"
+        default_model = "gemini-3.5-flash"
+
+        [providers.ccsa]
+        type = "anthropic-messages-api"
+        base_url = "http://127.0.0.1:5000/v1"
+        auth = "none"
+        default_model = "gemini-3.5-flash"
+        requires_api_key = false
+
+        [[providers.ccsa.models]]
+        id = "gemini-3.5-flash"
+        context_window = 800000
+        "#,
+    )
+    .expect("write config");
+    crate::config::Config::invalidate_cache();
+
+    let mut app = App::new_for_remote(None);
+    assert_eq!(crate::tui::TuiState::provider_model(&app), "gemini-3.5-flash");
+    assert_eq!(crate::tui::TuiState::provider_name(&app), "ccsa");
+    let data = crate::tui::TuiState::info_widget_data(&app);
+    assert_eq!(data.provider_name.as_deref(), Some("ccsa"));
+    assert_eq!(data.model.as_deref(), Some("gemini-3.5-flash"));
+
+    app.remote_provider_name = Some("ccsa".to_string());
+    app.remote_provider_model = Some("gemini-3.5-flash".to_string());
+    app.update_context_limit_for_model("gemini-3.5-flash");
+    let data = crate::tui::TuiState::info_widget_data(&app);
+
+    assert_eq!(app.context_limit, 800_000);
+    assert_eq!(data.context_limit, Some(800_000));
+    assert_eq!(data.provider_name.as_deref(), Some("ccsa"));
+    assert_eq!(data.model.as_deref(), Some("gemini-3.5-flash"));
+    assert!(data.usage_info.is_none());
+
+    match prev_home {
+        Some(value) => crate::env::set_var("JCODE_HOME", value),
+        None => crate::env::remove_var("JCODE_HOME"),
+    }
+    match prev_provider {
+        Some(value) => crate::env::set_var("JCODE_PROVIDER", value),
+        None => crate::env::remove_var("JCODE_PROVIDER"),
+    }
+    match prev_model {
+        Some(value) => crate::env::set_var("JCODE_MODEL", value),
+        None => crate::env::remove_var("JCODE_MODEL"),
+    }
+    crate::config::Config::invalidate_cache();
+}
+
+#[test]
+fn test_remote_named_anthropic_profile_overrides_stale_openrouter_metadata() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("create temp dir");
+    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_provider = std::env::var_os("JCODE_PROVIDER");
+    let prev_model = std::env::var_os("JCODE_MODEL");
+    crate::env::set_var("JCODE_HOME", temp.path());
+    crate::env::set_var("JCODE_PROVIDER", "ccsa");
+    crate::env::set_var("JCODE_MODEL", "gemini-3.5-flash");
+    let config_path = crate::config::Config::path().expect("config path");
+    std::fs::create_dir_all(config_path.parent().expect("config parent"))
+        .expect("create config parent");
+    std::fs::write(
+        &config_path,
+        r#"
+        [provider]
+        default_provider = "ccsa"
+        default_model = "gemini-3.5-flash"
+
+        [providers.ccsa]
+        type = "anthropic-messages-api"
+        base_url = "http://127.0.0.1:5000/v1"
+        auth = "none"
+        default_model = "gemini-3.5-flash"
+        requires_api_key = false
+
+        [[providers.ccsa.models]]
+        id = "gemini-3.5-flash"
+        context_window = 800000
+        "#,
+    )
+    .expect("write config");
+    crate::config::Config::invalidate_cache();
+
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.remote_provider_name = Some("OpenRouter".to_string());
+    app.remote_provider_model = Some("gemini-3.5-flash".to_string());
+    app.remote_available_entries = vec!["gemini-3.5-flash".to_string()];
+    app.remote_model_options = vec![
+        crate::provider::ModelRoute {
+            model: "gemini-3.5-flash".to_string(),
+            provider: "OpenRouter".to_string(),
+            api_method: "openrouter".to_string(),
+            available: true,
+            detail: "stale server route".to_string(),
+            cheapness: None,
+        },
+        crate::provider::ModelRoute {
+            model: "gemini-3.5-flash".to_string(),
+            provider: "Gemini".to_string(),
+            api_method: "code-assist-oauth".to_string(),
+            available: true,
+            detail: "stale model-name inference".to_string(),
+            cheapness: None,
+        },
+        crate::provider::ModelRoute {
+            model: "gpt-5.5".to_string(),
+            provider: "OpenRouter".to_string(),
+            api_method: "openrouter".to_string(),
+            available: true,
+            detail: "stale server route for another model".to_string(),
+            cheapness: None,
+        },
+    ];
+
+    assert_eq!(crate::tui::TuiState::provider_name(&app), "ccsa");
+    app.update_context_limit_for_model("gemini-3.5-flash");
+    assert_eq!(app.context_limit, 800_000);
+
+    let routes = app.remote_model_routes_for_picker();
+    assert!(
+        routes.iter().any(|route| {
+            route.model == "gemini-3.5-flash"
+                && route.provider == "ccsa"
+                && route.api_method == "anthropic-messages-api:ccsa"
+        }),
+        "ccsa route should be materialized from local config: {routes:?}"
+    );
+    assert!(
+        !routes.iter().any(|route| {
+            route.model == "gemini-3.5-flash"
+                && (route.api_method == "openrouter" || route.provider == "Gemini")
+        }),
+        "stale OpenRouter/Gemini routes must be hidden for active ccsa profile: {routes:?}"
+    );
+    assert!(
+        !routes
+            .iter()
+            .any(|route| route.api_method == "openrouter" || route.provider == "Gemini"),
+        "active custom profile must hide stale generic routes globally: {routes:?}"
+    );
+
+    app.set_remote_startup_phase(crate::tui::app::RemoteStartupPhase::LoadingSession);
+    app.input = "/context".to_string();
+    app.submit_input();
+    let context = app
+        .display_messages()
+        .last()
+        .expect("missing context report")
+        .content
+        .clone();
+    assert!(context.contains("- provider: ccsa"));
+    assert!(context.contains("- model: gemini-3.5-flash"));
+    assert!(context.contains("- supported: yes"));
+    assert!(context.contains("- jcode-managed: yes"));
+
+    match prev_home {
+        Some(value) => crate::env::set_var("JCODE_HOME", value),
+        None => crate::env::remove_var("JCODE_HOME"),
+    }
+    match prev_provider {
+        Some(value) => crate::env::set_var("JCODE_PROVIDER", value),
+        None => crate::env::remove_var("JCODE_PROVIDER"),
+    }
+    match prev_model {
+        Some(value) => crate::env::set_var("JCODE_MODEL", value),
+        None => crate::env::remove_var("JCODE_MODEL"),
+    }
+    crate::config::Config::invalidate_cache();
+}
+
+#[test]
 fn test_info_widget_remote_opencode_shows_cost_based_usage() {
     let mut app = create_test_app();
     app.is_remote = true;

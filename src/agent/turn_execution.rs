@@ -132,8 +132,7 @@ impl Agent {
         let mut new_session = Session::create(None, None);
         new_session.mark_active();
         new_session.model = Some(self.provider.model());
-        new_session.provider_key =
-            crate::session::derive_session_provider_key(self.provider.name());
+        new_session.provider_key = self.provider.session_provider_key();
         new_session.is_canary = preserve_canary;
         new_session.testing_build = preserve_testing_build;
         new_session.is_debug = preserve_debug;
@@ -424,18 +423,7 @@ impl Agent {
         let reset_ms = reset_start.elapsed().as_millis();
 
         let model_start = Instant::now();
-        if let Some(model) = self.session.model.clone() {
-            if let Err(e) =
-                crate::provider::set_model_with_auth_refresh(self.provider.as_ref(), &model)
-            {
-                logging::error(&format!(
-                    "Failed to restore session model '{}': {}",
-                    model, e
-                ));
-            }
-        } else {
-            self.session.model = Some(self.provider.model());
-        }
+        self.restore_model_from_session();
         self.restore_reasoning_effort_from_session();
         let model_ms = model_start.elapsed().as_millis();
 

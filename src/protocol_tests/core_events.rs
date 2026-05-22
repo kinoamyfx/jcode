@@ -33,6 +33,52 @@ fn test_compacted_history_request_roundtrip() -> Result<()> {
 }
 
 #[test]
+fn test_model_catalog_request_response_roundtrip() -> Result<()> {
+    let req = Request::GetModelCatalog { id: 42 };
+    let json = serde_json::to_string(&req)?;
+    assert!(json.contains("\"type\":\"get_model_catalog\""));
+    let decoded = parse_request_json(&json)?;
+    assert_eq!(decoded.id(), 42);
+
+    let event = ServerEvent::AvailableModelsUpdated {
+        id: 42,
+        provider_name: Some("ccsa".to_string()),
+        provider_model: Some("gemini-3.5-flash".to_string()),
+        available_models: vec!["gemini-3.5-flash".to_string()],
+        available_model_routes: Vec::new(),
+    };
+    let json = encode_event(&event);
+    assert!(json.contains("\"type\":\"available_models_updated\""));
+    assert!(json.contains("\"id\":42"));
+    let decoded = parse_event_json(&json)?;
+    let ServerEvent::AvailableModelsUpdated {
+        id,
+        provider_name,
+        provider_model,
+        ..
+    } = decoded
+    else {
+        return Err(anyhow!("expected AvailableModelsUpdated event"));
+    };
+    assert_eq!(id, 42);
+    assert_eq!(provider_name.as_deref(), Some("ccsa"));
+    assert_eq!(provider_model.as_deref(), Some("gemini-3.5-flash"));
+
+    let push_json = encode_event(&ServerEvent::AvailableModelsUpdated {
+        id: 0,
+        provider_name: None,
+        provider_model: None,
+        available_models: Vec::new(),
+        available_model_routes: Vec::new(),
+    });
+    assert!(
+        !push_json.contains("\"id\""),
+        "unsolicited model catalog push events should not serialize id: {push_json}"
+    );
+    Ok(())
+}
+
+#[test]
 fn test_notify_auth_changed_provider_hint_is_optional() -> Result<()> {
     let legacy = r#"{"type":"notify_auth_changed","id":9}"#;
     let decoded = parse_request_json(legacy)?;

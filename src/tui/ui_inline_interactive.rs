@@ -57,6 +57,7 @@ fn api_method_display(raw: &str) -> &str {
         "api-key" | "openai-api-key" => "api key",
         method if method.starts_with("openai-compatible") => "api key",
         method if method.starts_with("openai-responses-api") => "responses",
+        method if method.starts_with("anthropic-messages-api") => "messages",
         method => method
             .split_once(':')
             .map(|(method, _)| method)
@@ -1052,6 +1053,10 @@ mod tests {
         assert_eq!(api_method_display("openai-oauth"), "oauth");
         assert_eq!(api_method_display("openai-api-key"), "api key");
         assert_eq!(api_method_display("openai-compatible:comtegra"), "api key");
+        assert_eq!(
+            api_method_display("anthropic-messages-api:claude-gateway"),
+            "messages"
+        );
     }
 
     #[test]
