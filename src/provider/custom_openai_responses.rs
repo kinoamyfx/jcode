@@ -547,11 +547,17 @@ impl Provider for CustomOpenAiResponsesApiProvider {
     }
 
     fn native_compaction_mode(&self) -> Option<String> {
-        Some(self.native_compaction_mode.as_str().to_string())
+        // Mirror the openrouter convention: only advertise a mode when native
+        // compaction is actually active. Returning `Some("off")` previously
+        // confused the info panel and `/compact` selector into thinking the
+        // provider was running a real native-compaction strategy.
+        (self.native_compaction_mode != NativeCompactionMode::Off)
+            .then(|| self.native_compaction_mode.as_str().to_string())
     }
 
     fn native_compaction_threshold_tokens(&self) -> Option<usize> {
-        Some(self.native_compaction_threshold_tokens)
+        (self.native_compaction_mode != NativeCompactionMode::Off)
+            .then_some(self.native_compaction_threshold_tokens)
     }
 
     fn supports_compaction(&self) -> bool {
