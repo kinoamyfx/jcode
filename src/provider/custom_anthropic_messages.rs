@@ -212,10 +212,17 @@ impl CustomAnthropicMessagesProvider {
     }
 
     fn reasoning_effort_from_config() -> Option<String> {
-        let raw = crate::config::config()
+        // Prefer the Anthropic-named knob since ccsa serializes effort into
+        // Anthropic's `thinking.budget_tokens`, not OpenAI's `reasoning.effort`.
+        // Fall back to the legacy `openai_reasoning_effort` field so existing
+        // user configs keep working without churn until they migrate.
+        let cfg = crate::config::config();
+        let raw = cfg
             .provider
-            .openai_reasoning_effort
-            .clone()?;
+            .anthropic_reasoning_effort
+            .as_ref()
+            .or(cfg.provider.openai_reasoning_effort.as_ref())
+            .cloned()?;
         Self::normalize_reasoning_effort(&raw)
     }
 

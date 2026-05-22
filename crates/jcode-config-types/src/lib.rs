@@ -698,6 +698,13 @@ pub struct ProviderConfig {
     pub default_provider: Option<String>,
     /// Reasoning effort for OpenAI Responses API (none|low|medium|high|xhigh)
     pub openai_reasoning_effort: Option<String>,
+    /// Reasoning effort for the custom Anthropic Messages provider (ccsa).
+    /// Falls back to `openai_reasoning_effort` for backward compatibility when
+    /// unset, but configs should prefer this field because the OpenAI-named
+    /// knob has different semantics on Anthropic (it controls
+    /// `thinking.budget_tokens`, not OpenAI's `reasoning.effort`).
+    /// Accepts the same vocabulary: none|low|medium|high|xhigh.
+    pub anthropic_reasoning_effort: Option<String>,
     /// OpenAI transport mode (auto|websocket|https)
     pub openai_transport: Option<String>,
     /// OpenAI service tier override (priority|flex)
@@ -726,6 +733,7 @@ impl Default for ProviderConfig {
             default_model: None,
             default_provider: None,
             openai_reasoning_effort: Some("low".to_string()),
+            anthropic_reasoning_effort: None,
             openai_transport: None,
             openai_service_tier: Some("priority".to_string()),
             prompt_cache_key: None,
