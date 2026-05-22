@@ -424,12 +424,47 @@ impl CustomAnthropicMessagesProvider {
             } else {
                 Some(api_tools)
             },
-            output_config: self
+            thinking: self
                 .reasoning_effort()
-                .filter(|effort| effort != "none")
-                .map(|effort| ApiOutputConfig { effort }),
+                .as_deref()
+                .and_then(|effort| Self::thinking_from_effort(effort, self.max_tokens)),
             stream: true,
         }
+    }
+
+    /// Map a normalized reasoning effort string to an Anthropic `thinking` payload.
+    ///
+    /// Returns `None` for `"none"` or when the configured `max_tokens` budget would
+    /// be smaller than the requested thinking budget (Anthropic requires
+    /// `max_tokens > thinking.budget_tokens`). When the requested budget would
+    /// overflow `max_tokens`, the budget is clamped to leave room for the response.
+    fn thinking_from_effort(effort: &str, max_tokens: u32) -> Option<ApiThinking> {
+        // Anthropic minimum budget is 1024 tokens; below that the API rejects the request.
+        const MIN_BUDGET: u32 = 1024;
+        // Leave at least this many output tokens for the final response after thinking.
+        const MIN_RESPONSE_TOKENS: u32 = 512;
+
+        let desired: u32 = match effort {
+            // "minimal" / "low" / "none" -> disable extended thinking entirely.
+            "none" | "minimal" | "low" => return None,
+            "medium" => 8_192,
+            "high" => 16_384,
+            // jcode's "xhigh" maps to Anthropic's high-end budget. 32k is a safe ceiling
+            // (Anthropic supports up to 64k with `output-128k-2025-02-19` beta).
+            "xhigh" => 32_768,
+            _ => return None,
+        };
+
+        let cap = max_tokens.saturating_sub(MIN_RESPONSE_TOKENS);
+        if cap < MIN_BUDGET {
+            // Not enough headroom in max_tokens to enable thinking safely.
+            return None;
+        }
+        let budget = desired.min(cap);
+        Some(ApiThinking {
+            thinking_type: "enabled",
+            budget_tokens: budget,
+        })
     }
 
     fn complete_with_system_parts(
@@ -811,10 +846,16 @@ async fn stream_response(
 }
 
 fn anthropic_beta_header(model: &str) -> &'static str {
+    // Extended thinking itself is GA on supported Claude models and does not
+    // require a beta flag in the standard Anthropic Messages API. We still emit
+    // `interleaved-thinking-2025-05-14` so that newer Claude 4.x / 3.7 models
+    // (and OpenAI-compatible Anthropic-routing gateways) will interleave
+    // `thinking` blocks with tool calls when our request includes a `thinking`
+    // payload. Older models simply ignore the unknown beta.
     if model.ends_with("[1m]") {
-        "prompt-caching-2024-07-31,context-1m-2025-08-07"
+        "prompt-caching-2024-07-31,context-1m-2025-08-07,interleaved-thinking-2025-05-14"
     } else {
-        "prompt-caching-2024-07-31"
+        "prompt-caching-2024-07-31,interleaved-thinking-2025-05-14"
     }
 }
 
@@ -964,13 +1005,17 @@ struct ApiRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     tools: Option<Vec<ApiTool>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    output_config: Option<ApiOutputConfig>,
+    thinking: Option<ApiThinking>,
     stream: bool,
 }
 
+/// Anthropic Messages API native extended-thinking payload.
+/// Docs: https://docs.anthropic.com/en/docs/build-with-claude/extended-thinking
 #[derive(Serialize, Clone)]
-struct ApiOutputConfig {
-    effort: String,
+struct ApiThinking {
+    #[serde(rename = "type")]
+    thinking_type: &'static str,
+    budget_tokens: u32,
 }
 
 #[derive(Serialize, Clone)]
