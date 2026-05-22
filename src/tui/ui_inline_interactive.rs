@@ -300,7 +300,7 @@ pub(super) fn format_elapsed(secs: f32) -> String {
         let s = (secs % 60.0) as u32;
         format!("{}m {}s", mins, s)
     } else {
-        format!("{:.1}s", secs)
+        format!("{}s", secs as u32)
     }
 }
 
@@ -804,6 +804,14 @@ pub(super) fn draw_inline_interactive(frame: &mut Frame, app: &dyn TuiState, are
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_elapsed_uses_whole_seconds_below_one_minute() {
+        assert_eq!(format_elapsed(0.0), "0s");
+        assert_eq!(format_elapsed(1.2), "1s");
+        assert_eq!(format_elapsed(59.9), "59s");
+        assert_eq!(format_elapsed(61.2), "1m 1s");
+    }
 
     #[test]
     fn fallback_route_details_are_warning_limited() {
